@@ -1355,3 +1355,17 @@ o warning preexistente de `formatDimension`), M-7 13/13, CETEC 8/8, auth/MFA
 16/16, upload 22/22, push 8/8 + 7/7, PWA 15/15, schema 8/8, CI policy 15/15 e
 git diff check. O npm audit encontrou zero vulnerabilidades, incluindo zero
 HIGH e zero CRITICAL.
+
+## Adequação local do SuperKeno ao White Label V2.1
+
+A adequação complementar usa o baseline SuperKeno `6059fb1f78f88a3c2fe666e6fcb34e2d508e4622`. O diagnóstico encontrou a origem pública em HTTP 200, `/instalar` e `/pwa-offline` em HTTP 404 e o worker v2. O destino comercial retornou HTTP 520 da Cloudflare. O RDAP de `apksuperkeno.online` retornou o registro sem `serverHold`, e a resolução DNS pública respondeu `NXDOMAIN`. [Baseline homologado Pix Keno](https://github.com/Leandroctr/app-pixkeno/tree/6176b2cfc842ea0f836e311ae26aacb7c0b5cad9) · [Correção de primeira abertura offline](https://github.com/Leandroctr/app-premiosaovivo/pull/5)
+
+A Central, o Splash nativo, o launcher com navegação única e o Clube VIP preservam a configuração existente do tenant. O PWA deixa de executar o HTML legado e mantém os dados armazenados. O OneSignal lê o App ID do ambiente e usa a URL histórica `/OneSignalSDKWorker.js` no escopo `/onesignal/`. O worker principal mantém `/`, migra os caches v2 e v3 e prepara o documento `/pwa-offline`, os recursos CSS/JS e o ícone local antes da primeira abertura offline. O cache preserva o último fallback válido, o network-first, a CSP original e a exclusão de admin, API e requisições com credenciais.
+
+A origem local mantém os cinco headers e a raiz `private, no-store`. A exceção JSONP continua limitada ao App ID de build e à navegação de documento na raiz. A CI, as rotas e permissões administrativas, autenticação, MFA, schema, grants, RLS e isolamento por tenant permanecem vigentes. O lockfile usa Next.js 16.4.6 e Sharp 0.35.5, versões verificadas no Pix Keno.
+
+O verify local passou com typecheck, build, lint com o aviso preexistente de `formatDimension` e 151 testes. As auditorias npm completa e de produção retornaram zero vulnerabilidades. O Chromium confirmou a primeira abertura offline após visitar somente a Central, com 11 recursos CSS/JS preparados, ícone de 512 px, exclusão de admin/API e navegação única na reconexão. A migração de perfil reteve o cache v2 e o cache simulado do OneSignal. O Clube VIP foi exercitado com inscrição simulada, perfil com notificações desabilitadas e destino simulado. Os 23 apontamentos CETEC e R-1 permanecem vigentes.
+
+Na revisão visual, os PNGs premium de 192 e 512 px e o favicon de 32 px do pacote oficial substituíram as cópias da prévia local. O manifesto mantém `purpose: any`, pois o círculo seguro de raio de 40% recorta a moldura dourada. O build e os 51 testes da suíte PWA passaram. A prova em perfil novo confirmou por SHA-256 a presença do ícone premium de 512 px no cache após visitar apenas a Central e sua exibição na primeira abertura offline.
+
+Na mesma revisão, o destino comercial passou a responder HTTP 200 e `apksuperkeno.online` resolveu para `216.150.1.1`, com RDAP sem `serverHold`. A publicação ainda depende do aceite visual e da validação pública da Central e da landing. A homologação física, a revalidação formal CETEC de M-2, B-5 e C-2 e a autorização de liberação comercial seguem pendentes.

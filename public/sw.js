@@ -1,7 +1,28 @@
 const CACHE_PREFIX = "app-big-";
-const CACHE_NAME = `${CACHE_PREFIX}v2`;
-const OFFLINE_FALLBACK_URL = "/";
-const PRECACHE_URLS = [OFFLINE_FALLBACK_URL, "/manifest.webmanifest"];
+const CACHE_NAME = CACHE_PREFIX + "v3";
+const LEGACY_CACHE_NAME = CACHE_PREFIX + "v2";
+const OFFLINE_FALLBACK_URL = "/pwa-offline";
+const MANIFEST_URL = "/manifest.webmanifest";
+const SPLASH_ICON_URL = "/icons/superkeno-icon-512.png";
+// The fallback can be served on any public navigation. Keep this equal to the CETEC baseline.
+const OFFLINE_CSP = [
+  "default-src 'self'",
+  "base-uri 'self'",
+  "object-src 'none'",
+  "frame-ancestors 'none'",
+  "form-action 'self'",
+  "manifest-src 'self'",
+  "script-src 'self' 'unsafe-inline' https://cdn.onesignal.com",
+  "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
+  "font-src 'self' data: https://fonts.gstatic.com",
+  "img-src 'self' data: blob: https:",
+  "media-src 'self' data: blob: https:",
+  "connect-src 'self' https://onesignal.com https://*.onesignal.com wss://onesignal.com wss://*.onesignal.com https://*.supabase.co wss://*.supabase.co",
+  "worker-src 'self' blob:",
+  "frame-src 'self' data: blob:",
+].join("; ");
+
+let fallbackRefresh;
 
 function isPrivatePath(pathname) {
   return (
@@ -12,19 +33,23 @@ function isPrivatePath(pathname) {
   );
 }
 
-function hasAuthorizationHeader(request) {
-  return request.headers.has("authorization");
+function hasCredentialsHeader(request) {
+  return request.headers.has("authorization") || request.headers.has("cookie");
 }
 
 function isNavigationRequest(request) {
-  return request.mode === "navigate" || request.destination === "document";
+  return (
+    (request.mode === "navigate" || request.destination === "document") &&
+    !request.headers.has("rsc") &&
+    !request.headers.has("next-router-prefetch") &&
+    !request.headers.has("next-router-segment-prefetch")
+  );
 }
 
 function isStaticAssetRequest(url) {
-  return (
-    url.pathname === "/manifest.webmanifest" ||
-    url.pathname.startsWith("/_next/static/")
-  );
+  return url.pathname === MANIFEST_URL ||
+    url.pathname === SPLASH_ICON_URL ||
+    url.pathname.startsWith("/_next/static/");
 }
 
 function isSafeToCache(response) {
@@ -34,7 +59,6 @@ function isSafeToCache(response) {
 
   const cacheControl = response.headers.get("cache-control")?.toLowerCase() || "";
   const vary = response.headers.get("vary")?.toLowerCase() || "";
-
   return (
     !cacheControl.includes("no-store") &&
     !cacheControl.includes("private") &&
@@ -46,43 +70,154 @@ function isSafeToCache(response) {
   );
 }
 
-async function networkFirstNavigation(request, url) {
+function hasContentType(response, type) {
+  return response.headers.get("content-type")?.split(";", 1)[0].trim().toLowerCase() === type;
+}
+
+function isPublicResource(response, pathname, type) {
+  return (
+    response &&
+    response.status === 200 &&
+    response.url === new URL(pathname, self.location.origin).href &&
+    isSafeToCache(response) &&
+    hasContentType(response, type) &&
+    response.headers.get("content-security-policy") === OFFLINE_CSP
+  );
+}
+
+async function getOfflineFallback() {
+  const current = await caches.match(OFFLINE_FALLBACK_URL, { cacheName: CACHE_NAME });
+  if (isPublicResource(current, OFFLINE_FALLBACK_URL, "text/html")) {
+    return current;
+  }
+
+  const legacy = await caches.match("/", { cacheName: LEGACY_CACHE_NAME });
+  if (isPublicResource(legacy, "/", "text/html")) {
+    return legacy;
+  }
+}
+
+async function fetchPublicResource(pathname, type) {
+  const response = await fetch(new URL(pathname, self.location.origin).href, {
+    headers: { Accept: "*/*" },
+    credentials: "omit",
+    mode: "same-origin",
+    redirect: "error",
+    cache: "no-store",
+  });
+  if (isPublicResource(response, pathname, type)) {
+    return response;
+  }
+}
+
+async function precachePublicResource(pathname, type) {
+  const response = await fetchPublicResource(pathname, type);
+  if (!response) {
+    return false;
+  }
   const cache = await caches.open(CACHE_NAME);
+  await cache.put(pathname, response);
+  return true;
+}
 
-  try {
-    const networkResponse = await fetch(request);
-
-    if (
-      url.pathname === OFFLINE_FALLBACK_URL &&
-      url.search === "" &&
-      isSafeToCache(networkResponse)
-    ) {
-      await cache.put(OFFLINE_FALLBACK_URL, networkResponse.clone());
+function getFallbackAssets(html) {
+  const assets = new Map();
+  for (const [, tag, attributes] of html.matchAll(/<(script|link)\b([^>]*)>/gi)) {
+    const script = tag.toLowerCase() === "script";
+    if (!script && !/\srel=["']stylesheet["']/i.test(attributes)) {
+      continue;
     }
-
-    return networkResponse;
-  } catch (error) {
-    const cachedResponse = await cache.match(request);
-    const offlineFallback = cachedResponse || (await cache.match(OFFLINE_FALLBACK_URL));
-
-    if (offlineFallback) {
-      return offlineFallback;
+    const [, , path] = attributes.match(script
+      ? /\ssrc=(["'])([^"']+)\1/i
+      : /\shref=(["'])([^"']+)\1/i) ?? [];
+    const extension = path?.match(/^\/_next\/static\/(?:immutable\/)?chunks\/[\w-]+\.(js|css)(?:\?dpl=dpl_[\w-]+)?$/)?.[1];
+    if (extension === (script ? "js" : "css")) {
+      assets.set(path, script ? "application/javascript" : "text/css");
     }
+  }
+  return assets;
+}
 
+async function prepareOfflineFallback() {
+  const fallback = await fetchPublicResource(OFFLINE_FALLBACK_URL, "text/html");
+  if (!fallback) {
+    return false;
+  }
+  const assets = getFallbackAssets(await fallback.clone().text());
+  const types = new Set(assets.values());
+  if (!types.has("text/css") || !types.has("application/javascript")) {
+    return false;
+  }
+  assets.set(SPLASH_ICON_URL, "image/png");
+  const ready = await Promise.all([...assets].map(([path, type]) =>
+    caches.match(path, { cacheName: CACHE_NAME })
+      .then((cached) => isPublicResource(cached, path, type) || precachePublicResource(path, type))
+      .catch(() => false),
+  ));
+  if (!ready.every(Boolean)) {
+    return false;
+  }
+
+  // Publish the document only after its dependencies are available. A failed
+  // refresh leaves the previously validated document and its assets in place.
+  const cache = await caches.open(CACHE_NAME);
+  await cache.put(OFFLINE_FALLBACK_URL, fallback);
+  return true;
+}
+
+function refreshOfflineFallback() {
+  fallbackRefresh ??= prepareOfflineFallback()
+    .catch(() => false)
+    .finally(() => {
+      fallbackRefresh = undefined;
+    });
+  return fallbackRefresh;
+}
+
+async function installOfflineCache() {
+  const [updated] = await Promise.all([
+    refreshOfflineFallback(),
+    precachePublicResource(MANIFEST_URL, "application/manifest+json").catch(() => false),
+  ]);
+  if (!updated && !(await getOfflineFallback())) {
+    throw new Error("No valid public offline document");
+  }
+  await self.skipWaiting();
+}
+
+function networkFirstNavigation(event, url) {
+  const network = fetch(event.request);
+  event.respondWith(network.catch(async (error) => {
+    const fallback = await getOfflineFallback();
+    if (fallback) {
+      return fallback;
+    }
     throw error;
+  }));
+
+  if (url.pathname === "/" && !url.search) {
+    // The refresh has its own lifetime and does not delay the online document.
+    event.waitUntil(network.then((response) => {
+      if (response.status === 200 && !response.redirected && hasContentType(response, "text/html")) {
+        return refreshOfflineFallback();
+      }
+    }).catch(() => undefined));
   }
 }
 
 async function cacheFirstStaticAsset(request) {
   const cache = await caches.open(CACHE_NAME);
   const cachedResponse = await cache.match(request);
-
   if (cachedResponse) {
     return cachedResponse;
   }
 
-  const networkResponse = await fetch(request);
+  const legacy = await caches.match(request, { cacheName: LEGACY_CACHE_NAME });
+  if (legacy && isSafeToCache(legacy)) {
+    return legacy;
+  }
 
+  const networkResponse = await fetch(request, { credentials: "omit" });
   if (isSafeToCache(networkResponse)) {
     await cache.put(request, networkResponse.clone());
   }
@@ -91,31 +226,25 @@ async function cacheFirstStaticAsset(request) {
 }
 
 self.addEventListener("install", (event) => {
-  event.waitUntil(
-    caches.open(CACHE_NAME).then((cache) => cache.addAll(PRECACHE_URLS)),
-  );
-  self.skipWaiting();
+  event.waitUntil(installOfflineCache());
 });
 
 self.addEventListener("activate", (event) => {
   event.waitUntil(
-    caches
-      .keys()
-      .then((keys) =>
-        Promise.all(
-          keys
-            .filter((key) => key.startsWith(CACHE_PREFIX) && key !== CACHE_NAME)
-            .map((key) => caches.delete(key)),
-        ),
-      )
-      .then(() => self.clients.claim()),
+    caches.keys().then((keys) =>
+      Promise.all(
+        keys
+          // Keep the migration source and its versioned assets during v3.
+          .filter((key) => key.startsWith(CACHE_PREFIX) && key !== CACHE_NAME && key !== LEGACY_CACHE_NAME)
+          .map((key) => caches.delete(key)),
+      ),
+    ).then(() => self.clients.claim()),
   );
 });
 
 self.addEventListener("fetch", (event) => {
   const request = event.request;
-
-  if (request.method !== "GET" || hasAuthorizationHeader(request)) {
+  if (request.method !== "GET" || hasCredentialsHeader(request)) {
     return;
   }
 
@@ -129,7 +258,7 @@ self.addEventListener("fetch", (event) => {
   }
 
   if (isNavigationRequest(request)) {
-    event.respondWith(networkFirstNavigation(request, url));
+    networkFirstNavigation(event, url);
     return;
   }
 
