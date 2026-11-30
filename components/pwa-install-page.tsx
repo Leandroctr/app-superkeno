@@ -31,9 +31,10 @@ const instructions = {
     title: "Como instalar no iPhone",
     lead: "Adicione esta página do aplicativo à sua tela de início usando o Safari.",
     steps: [
-      ["safari", "Abra esta página no Safari", "Mantenha esta página aberta no Safari do iPhone."],
-      ["share", "Toque em Compartilhar", "Se precisar, abra primeiro o menu da página do Safari."],
-      ["add", "Adicionar à Tela de Início", "Ative “Abrir como App da Web”, se aparecer, e toque em Adicionar."],
+      ["safari", "Abra esta página no Safari.", "Mantenha esta página aberta no Safari do iPhone."],
+      ["safariMenu", "Abra o menu do Safari.", "Toque nos três risquinhos ao lado do endereço da página."],
+      ["share", "Toque em Compartilhar.", "No menu que abrir, selecione a opção Compartilhar."],
+      ["add", "Adicionar à Tela de Início.", "Role a tela para baixo e toque em “Adicionar à Tela de Início”. Ative “Abrir como App da Web”, se aparecer, e toque em Adicionar."],
     ],
   },
   android: {
@@ -70,6 +71,7 @@ const lineIcons = {
   share: "M8 9H6.5A2.5 2.5 0 0 0 4 11.5v8A2.5 2.5 0 0 0 6.5 22h11a2.5 2.5 0 0 0 2.5-2.5v-8A2.5 2.5 0 0 0 17.5 9H16M12 15V2m0 0L8 6m4-4 4 4",
   add: "M7 4h10a3 3 0 0 1 3 3v10a3 3 0 0 1-3 3H7a3 3 0 0 1-3-3V7a3 3 0 0 1 3-3Zm5 4v8m-4-4h8",
   menu: "M12 5h.01M12 12h.01M12 19h.01",
+  safariMenu: "M3 3h18M3 12h14M3 21h10",
   check: "M7 4h10a3 3 0 0 1 3 3v10a3 3 0 0 1-3 3H7a3 3 0 0 1-3-3V7a3 3 0 0 1 3-3Zm1 8 3 3 5-6",
 };
 
@@ -142,6 +144,7 @@ function InstallInstructions({
               {index === 0 && showSafariAddress ? (
                 <p>Copie este endereço e cole no Safari <strong className={styles.installUrl}>{installUrl}</strong></p>
               ) : <p>{description}</p>}
+              {icon === "safariMenu" && <p className={styles.safariHint}>Se o botão Compartilhar já estiver visível, vá diretamente ao passo 3.</p>}
             </div>
           </li>
         ))}
