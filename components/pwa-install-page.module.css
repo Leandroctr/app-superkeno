@@ -215,6 +215,10 @@
   line-height: 1.3;
 }
 
+.step .safariHint {
+  margin-top: 0.3125rem;
+}
+
 .installUrl {
   display: block;
   overflow-wrap: anywhere;

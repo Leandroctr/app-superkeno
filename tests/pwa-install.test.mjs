@@ -47,6 +47,30 @@ test("the approved brand icons replace legacy assets and later panel uploads tak
   });
 });
 
+test("Safari instructions use the four approved steps and the direct Share alternative", () => {
+  const steps = installComponentSource.match(/ios: \{[\s\S]*?steps: \[([\s\S]*?)\n\s*\],/)?.[1] ?? "";
+  const lines = [...steps.matchAll(/\["([^"]+)", "([^"]+)", "([^"]+)"\]/g)].map((match) => match.slice(1));
+  assert.deepEqual(lines, [
+    ["safari", "Abra esta página no Safari.", "Mantenha esta página aberta no Safari do iPhone."],
+    ["safariMenu", "Abra o menu do Safari.", "Toque nos três risquinhos ao lado do endereço da página."],
+    ["share", "Toque em Compartilhar.", "No menu que abrir, selecione a opção Compartilhar."],
+    ["add", "Adicionar à Tela de Início.", "Role a tela para baixo e toque em “Adicionar à Tela de Início”. Ative “Abrir como App da Web”, se aparecer, e toque em Adicionar."],
+  ]);
+  assert.ok(installComponentSource.includes("Se o botão Compartilhar já estiver visível, vá diretamente ao passo 3."));
+  assert.match(installComponentSource, /icon === "safariMenu"/);
+});
+
+test("the Android guide preserves the three existing steps and icons", () => {
+  const steps = installComponentSource.match(/android: \{[\s\S]*?steps: \[([\s\S]*?)\n\s*\],/)?.[1] ?? "";
+  const lines = [...steps.matchAll(/\["([^"]+)", "([^"]+)", "([^"]+)"\]/g)].map((match) => match.slice(1));
+  assert.deepEqual(lines, [
+    ["menu", "Abra o menu do navegador", "Use os três pontos no Chrome ou em outro navegador compatível."],
+    ["add", "Escolha a opção de instalação", "Toque em “Instalar aplicativo” ou “Adicionar à tela inicial”."],
+    ["check", "Confirme e abra pelo ícone", "Encontre o aplicativo na sua tela inicial."],
+  ]);
+  assert.match(installComponentSource, /menu: "M12 5h\.01M12 12h\.01M12 19h\.01"/);
+});
+
 test("platform detection covers Android, iOS including iPad desktop mode, and desktop", () => {
   assert.equal(detectInstallPlatform("Mozilla/5.0 (Linux; Android 15) Chrome/140"), "android");
   assert.equal(detectInstallPlatform("Mozilla/5.0 (iPhone; CPU iPhone OS 18_0)"), "ios");
