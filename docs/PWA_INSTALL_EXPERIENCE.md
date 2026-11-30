@@ -228,3 +228,9 @@ Registrar futuramente:
 9. Ativar para um cliente teste.
 10. Só depois ativar em produção.
 
+## Implementação local V2.1 do SuperKeno
+
+A Central `/instalar` apresenta a identidade do SuperKeno, detecta Android, iOS e modo standalone, trata `beforeinstallprompt` e `appinstalled` e oferece instruções alternativas. O retorno ao launcher usa navegação de documento. O Splash nativo respeita redução de movimento, identifica a ausência de conexão e usa o ícone local de 512 px. O Clube VIP permanece no launcher e usa a configuração do tenant.
+
+Para validar a primeira abertura offline, use um perfil vazio, visite apenas a Central e aguarde o worker v3 preparar `/pwa-offline`, os chunks CSS/JS e o ícone. Desative a rede e abra a raiz. Confirme o Splash estilizado e a mensagem offline. Ao reconectar, verifique que o launcher consulta a configuração e navega uma única vez. Valide a atualização com perfil v2 e os escopos separados dos dois workers. O ensaio inicial usou os ícones vigentes do SuperKeno e simulou o serviço de notificações. Após aplicar os ativos oficiais, a verificação específica confirmou o ícone premium de 512 px no cache e na primeira abertura offline.
+
