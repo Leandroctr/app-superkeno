@@ -1,23 +1,26 @@
 "use client";
 
 import Image from "next/image";
-import { useState, type CSSProperties, type MouseEventHandler, type ReactNode } from "react";
+import { useId, useState, type CSSProperties, type ReactNode } from "react";
+import type { AppSettings } from "@/lib/app-settings";
+import { fallbackIcons } from "@/lib/pwa-icon-assets";
 import styles from "./native-splash.module.css";
 
+export const splashLogoUrl = "/pwa/superkeno-splash-logo.png";
+
+export type SplashIdentity = Pick<AppSettings,
+  "appName" | "logoUrl" | "icon512Url" | "splashImageUrl" |
+  "themeColor" | "backgroundColor" | "splashTitle" | "splashMessage"
+>;
+
 type NativeSplashProps = {
-  appName: string;
-  logoUrl: string;
-  iconUrl: string;
-  offlineIconUrl?: string;
-  splashImageUrl: string;
-  themeColor: string;
-  backgroundColor: string;
-  splashTitle: string;
-  splashMessage: string;
-  openUrl?: string;
-  supportUrl: string;
-  hasPlatformError: boolean;
-  onOpen: MouseEventHandler<HTMLAnchorElement>;
+  identity: SplashIdentity;
+  preview?: boolean;
+  offline?: boolean;
+  notice?: string;
+  busy?: boolean;
+  onOpen?: () => void;
+  onRetry?: () => void;
   children?: ReactNode;
 };
 
@@ -26,94 +29,74 @@ function imageSource(value: string) {
   return /^(?:https:\/\/|\/(?![/\\]))/i.test(source) ? source : "";
 }
 
-function themeColor(value: string, fallback: string) {
+function getLogo(identity: SplashIdentity, offline: boolean) {
+  const configured = imageSource(identity.logoUrl);
+  // The historical upload uses the install icon as a logo. Later logo uploads take precedence.
+  if (offline || !configured || configured === identity.icon512Url.trim() ||
+      /(?:\/|-)superkeno-icon-512\.png(?:[?#]|$)/i.test(configured)) return splashLogoUrl;
+  return configured;
+}
+
+function safeColor(value: string, fallback: string) {
   return /^#(?:[\da-f]{3}|[\da-f]{6})$/i.test(value) ? value : fallback;
 }
 
-function SplashMark({ logo, icon, offlineIcon, appName }: {
-  logo: string;
-  icon: string;
-  offlineIcon?: string;
-  appName: string;
-}) {
-  const [failed, setFailed] = useState<string[]>([]);
-  const sources = offlineIcon ? [offlineIcon] : [logo, icon];
-  const source = sources.find((candidate) => candidate && !failed.includes(candidate));
+function SplashMark({ logo, appName }: { logo: string; appName: string }) {
+  const [source, setSource] = useState(logo);
+  const isContingency = source === fallbackIcons.icon512;
+  const nextSource = source === splashLogoUrl ? fallbackIcons.icon512 : splashLogoUrl;
   return (
     <div className={styles.mark}>
-      {source ? (
-        <Image
-          alt={"Logotipo de " + appName}
-          className={styles.logo}
-          height={160}
-          loading="eager"
-          onError={() => setFailed((previous) => [...previous, source])}
-          // Use the exact offline cache key, without the Next.js deployment query.
-          overrideSrc={offlineIcon}
-          src={source}
-          unoptimized
-          width={160}
-        />
-      ) : (
-        <span aria-hidden="true">{appName.trim().charAt(0).toUpperCase()}</span>
-      )}
+      <Image
+        alt={"Logotipo de " + appName}
+        className={styles.logo}
+        height={800}
+        width={800}
+        loading="eager"
+        onError={isContingency ? undefined : () => {
+          setSource((current) => current === source ? nextSource : current);
+        }}
+        // Keep the exact cache key under both old and new workers.
+        overrideSrc={source === splashLogoUrl || isContingency ? source : undefined}
+        src={source}
+        unoptimized
+      />
     </div>
   );
 }
 
 export function NativeSplash({
-  appName, logoUrl, iconUrl, offlineIconUrl, splashImageUrl, themeColor: accent, backgroundColor,
-  splashTitle, splashMessage, openUrl, supportUrl, hasPlatformError, onOpen, children,
+  identity, preview = false, offline = false, notice, busy = true, onOpen, onRetry, children,
 }: NativeSplashProps) {
-  const artwork = imageSource(splashImageUrl);
-  const logo = imageSource(logoUrl);
-  const icon = imageSource(iconUrl);
-  const offlineIcon = imageSource(offlineIconUrl ?? "") || undefined;
+  const titleId = useId();
+  const Surface = preview ? "div" : "main";
+  const Title = preview ? "h3" : "h1";
+  const logo = getLogo(identity, offline);
+  const artwork = offline ? "" : imageSource(identity.splashImageUrl);
   const style = {
-    "--splash-accent": themeColor(accent, "#1683ab"),
-    "--splash-base": themeColor(backgroundColor, "#f6f7fb"),
+    "--splash-theme": safeColor(identity.themeColor, "#c4a454"),
+    "--splash-background": safeColor(identity.backgroundColor, "#0b3829"),
   } as CSSProperties;
 
   return (
-    <main className={styles.splash} style={style}>
+    <Surface aria-labelledby={titleId} className={preview ? styles.splash + " " + styles.preview : styles.splash} style={style}>
       <div aria-hidden="true" className={styles.atmosphere}>
-        {artwork && (
-          <Image alt="" className={styles.artwork} fill sizes="100vw" src={artwork} unoptimized />
-        )}
+        {artwork && <Image alt="" className={styles.artwork} fill sizes="100vw" src={artwork} unoptimized />}
       </div>
 
-      <section aria-labelledby="splash-title" className={styles.content}>
-        <div className={styles.emblem}>
-          <SplashMark key={offlineIcon ?? (logo + "|" + icon)} logo={logo} icon={icon} offlineIcon={offlineIcon} appName={appName} />
-        </div>
+      <div className={styles.content}>
+        <Title className={styles.visuallyHidden} id={titleId}>{identity.splashTitle.trim() || identity.appName}</Title>
+        <SplashMark key={logo} logo={logo} appName={identity.appName} />
 
-        <div className={styles.copy}>
-          <h1 id="splash-title">{splashTitle.trim() || appName}</h1>
-          <p role="status">
-            {hasPlatformError
-              ? "Não foi possível abrir a plataforma automaticamente."
-              : splashMessage.trim() || "Carregando ambiente seguro..."}
-          </p>
-        </div>
+        {busy && <div aria-hidden="true" className={styles.loader}><span /></div>}
+        <p className={notice ? styles.notice : styles.visuallyHidden} role={preview ? undefined : "status"}>
+          {notice || identity.splashMessage.trim() || "Preparando a abertura do aplicativo…"}
+        </p>
 
-        {!hasPlatformError && (
-          <div aria-hidden="true" className={styles.loading}>
-            <span /><span /><span />
-          </div>
-        )}
-
-        {hasPlatformError && <p className={styles.error}>O endereço da plataforma ainda não foi configurado.</p>}
-
-        <div className={styles.actions}>
-          {openUrl ? (
-            <a className={styles.primary} href={openUrl} onClick={onOpen}>Abrir agora</a>
-          ) : (
-            <button className={styles.primary} disabled type="button">Abrir agora</button>
-          )}
-          <a className={styles.support} href={supportUrl || "#"}>Suporte</a>
-          {children}
-        </div>
-      </section>
-    </main>
+        {children}
+        {onOpen && <button className={styles.primary} type="button" onClick={onOpen}>Abrir agora</button>}
+        {onRetry && <button className={styles.secondary} type="button" onClick={onRetry}>Tentar novamente</button>}
+      </div>
+    </Surface>
   );
 }

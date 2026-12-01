@@ -1,153 +1,212 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState, useSyncExternalStore, type MouseEvent } from "react";
-import { NativeSplash } from "@/components/native-splash";
-import { NotificationButton } from "@/components/notification-button";
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { NativeSplash, type SplashIdentity } from "@/components/native-splash";
 import { NotificationVipBanner } from "@/components/notification-vip-banner";
+import { activateVip, dismissVipOffer, getVipAvailability, subscribeVipAvailability } from "@/components/onesignal-initializer";
 import { appConfigClient } from "@/lib/app-config.client";
-import type { AppSettings } from "@/lib/app-settings";
-import { fallbackIcons, getPwaIcons } from "@/lib/pwa-icon-assets";
+import { getCommercialDestination, getLaunchPhase, getVipWindow, splashTiming, type VipAvailability, type VipState } from "@/lib/splash-launcher";
 
-type LauncherSettings = Pick<AppSettings,
-  "appName" | "logoUrl" | "icon192Url" | "icon512Url" | "splashImageUrl" |
-  "themeColor" | "backgroundColor" | "splashTitle" | "splashMessage" |
-  "platformUrl" | "supportUrl" | "redirectDelayMs" | "notificationsEnabled"
->;
+type LauncherSettings = SplashIdentity & {
+  platformUrl: string;
+  redirectDelayMs: number;
+  notificationsEnabled: boolean;
+};
 
-const fallbackSettings: LauncherSettings = {
+const initialIdentity: SplashIdentity = {
   appName: appConfigClient.appName,
-  platformUrl: appConfigClient.platformUrl,
-  supportUrl: appConfigClient.supportUrl,
   logoUrl: appConfigClient.logoUrl,
-  icon192Url: fallbackIcons.icon192,
-  icon512Url: fallbackIcons.icon512,
+  icon512Url: "",
+  splashImageUrl: appConfigClient.splashImageUrl,
   themeColor: appConfigClient.themeColor,
   backgroundColor: appConfigClient.backgroundColor,
   splashTitle: appConfigClient.appName,
-  splashMessage: "Carregando ambiente seguro...",
-  splashImageUrl: appConfigClient.splashImageUrl,
-  redirectDelayMs: 1500,
-  notificationsEnabled: false,
+  splashMessage: "Preparando a abertura do aplicativo…",
 };
 
-function subscribeToConnection(onChange: () => void) {
-  window.addEventListener("online", onChange);
-  window.addEventListener("offline", onChange);
+const serverConnection = { online: true, epoch: 0 };
+let connection = serverConnection;
+
+function getConnection() {
+  const online = navigator.onLine;
+  if (online !== connection.online) connection = { online, epoch: connection.epoch + 1 };
+  return connection;
+}
+
+function subscribeToConnection(notify: () => void) {
+  function update() {
+    connection = { online: navigator.onLine, epoch: connection.epoch + 1 };
+    notify();
+  }
+  window.addEventListener("online", update);
+  window.addEventListener("offline", update);
   return () => {
-    window.removeEventListener("online", onChange);
-    window.removeEventListener("offline", onChange);
+    window.removeEventListener("online", update);
+    window.removeEventListener("offline", update);
+  };
+}
+
+function subscribeToVisibility(notify: () => void) {
+  document.addEventListener("visibilitychange", notify);
+  return () => document.removeEventListener("visibilitychange", notify);
+}
+
+function parseSettings(value: unknown): LauncherSettings | null {
+  if (!value || typeof value !== "object") return null;
+  const fields = value as Record<string, unknown>;
+  if (typeof fields.platformUrl !== "string" || typeof fields.notificationsEnabled !== "boolean" ||
+      typeof fields.redirectDelayMs !== "number") return null;
+  const identity = { ...initialIdentity };
+  for (const key of Object.keys(identity) as (keyof SplashIdentity)[]) {
+    if (typeof fields[key] === "string") identity[key] = fields[key];
+  }
+  return {
+    ...identity,
+    platformUrl: fields.platformUrl,
+    redirectDelayMs: fields.redirectDelayMs,
+    notificationsEnabled: fields.notificationsEnabled,
   };
 }
 
 export default function Home() {
-  const isOnline = useSyncExternalStore(subscribeToConnection, () => navigator.onLine, () => true);
-  const [resolvedSettings, setResolvedSettings] = useState<LauncherSettings | null>(null);
-  const [activatingNotifications, setActivatingNotifications] = useState(false);
+  const { online, epoch } = useSyncExternalStore(subscribeToConnection, getConnection, () => serverConnection);
+  const visible = useSyncExternalStore(subscribeToVisibility, () => document.visibilityState === "visible", () => true);
+  const availability = useSyncExternalStore(subscribeVipAvailability, getVipAvailability, (): VipAvailability => "pending");
+  const [retry, setRetry] = useState(0);
+  const requestKey = epoch + "/" + retry;
+  const [loaded, setLoaded] = useState<{ key: string; settings: LauncherSettings | null }>();
+  const [sdkExpired, setSdkExpired] = useState<string>();
+  const [vip, setVip] = useState<VipState>("idle");
+  const [navigationFailed, setNavigationFailed] = useState<string>();
+  const activeAttempt = useRef<AbortController | null>(null);
   const hasRedirected = useRef(false);
-  const settings = resolvedSettings ?? fallbackSettings;
-  const platformUrl = resolvedSettings?.platformUrl.trim();
-  const openUrl = isOnline && platformUrl && platformUrl !== "#" ? platformUrl : undefined;
 
-  const redirectToPlatform = useCallback((url: string) => {
-    if (!navigator.onLine || hasRedirected.current) return;
-    hasRedirected.current = true;
-    window.location.assign(url);
+  // A new connectivity epoch can never reuse the preceding destination.
+  const response = online && loaded?.key === requestKey ? loaded : undefined;
+  const settings = response?.settings;
+  const url = settings ? getCommercialDestination(settings.platformUrl, window.location.origin) : undefined;
+  const phase = getLaunchPhase({
+    online,
+    settings: response ? (settings ? "ready" : "failed") : "loading",
+    hasDestination: Boolean(url),
+    notificationsEnabled: settings?.notificationsEnabled ?? false,
+    vip,
+    availability,
+    sdkExpired: sdkExpired === requestKey,
+  });
+
+  useEffect(() => {
+    if (!online || !navigator.onLine || getConnection().epoch !== epoch) return;
+    const controller = new AbortController();
+    let cancelled = false;
+    const timeout = window.setTimeout(() => controller.abort(), splashTiming.settings);
+
+    async function readSettings() {
+      let result: LauncherSettings | null = null;
+      try {
+        const response = await fetch("/api/settings", { cache: "no-store", signal: controller.signal });
+        if (response.ok) {
+          const payload = await response.json();
+          if (payload?.ok === true && !controller.signal.aborted) result = parseSettings(payload.settings);
+        }
+      } catch {
+        // Retrying is safer than navigating to data from the previous connection.
+      } finally {
+        window.clearTimeout(timeout);
+      }
+      if (!cancelled) setLoaded({ key: requestKey, settings: result });
+    }
+    void readSettings();
+
+    return () => {
+      cancelled = true;
+      controller.abort();
+      window.clearTimeout(timeout);
+    };
+  }, [epoch, online, requestKey]);
+
+  useEffect(() => {
+    if (phase !== "sdk" || !visible) return;
+    const timer = window.setTimeout(() => {
+      if (getVipAvailability() === "pending") setSdkExpired(requestKey);
+    }, splashTiming.sdk);
+    return () => window.clearTimeout(timer);
+  }, [phase, requestKey, visible]);
+
+  const offerWindow = getVipWindow(settings?.redirectDelayMs ?? splashTiming.minOffer);
+  useEffect(() => {
+    if (phase !== "offer" || !visible) return;
+    const timer = window.setTimeout(() => {
+      if (!activeAttempt.current) setVip("done");
+    }, offerWindow);
+    return () => window.clearTimeout(timer);
+  }, [offerWindow, phase, requestKey, visible]);
+
+  useEffect(() => () => {
+    activeAttempt.current?.abort();
   }, []);
 
-  useEffect(() => {
-    if (!isOnline) return;
-    const controller = new AbortController();
-    const settingsTimer = window.setTimeout(() => controller.abort(), 5000);
-    let active = true;
-
-    async function loadSettings() {
-      let loaded = fallbackSettings;
-      try {
-        const response = await fetch("/api/settings", {
-          cache: "no-store",
-          signal: controller.signal,
-        });
-        const result = await response.json();
-        if (response.ok && result?.settings) loaded = result.settings;
-      } catch {
-        // The bundled settings keep the launcher available when the network fails.
-      } finally {
-        window.clearTimeout(settingsTimer);
-      }
-      if (active) setResolvedSettings(loaded);
+  const openDestination = useCallback(() => {
+    if (!url || !navigator.onLine || getConnection().epoch !== epoch || hasRedirected.current || activeAttempt.current) return;
+    hasRedirected.current = true;
+    try {
+      window.location.assign(url);
+    } catch {
+      // No navigation was started, so an explicit retry remains available.
+      hasRedirected.current = false;
+      setNavigationFailed(requestKey);
     }
-
-    void loadSettings();
-    return () => {
-      active = false;
-      controller.abort();
-      window.clearTimeout(settingsTimer);
-    };
-  }, [isOnline]);
+  }, [epoch, requestKey, url]);
 
   useEffect(() => {
-    if (!openUrl) return;
+    if (!visible || navigationFailed === requestKey || (phase !== "open" && phase !== "vip-error")) return;
+    const timer = window.setTimeout(openDestination, phase === "open" ? 0 : splashTiming.failureNotice);
+    return () => window.clearTimeout(timer);
+  }, [navigationFailed, openDestination, phase, requestKey, visible]);
 
-    const onPushSyncSettled = (event: Event) => {
-      if ((event as CustomEvent<{ ok: boolean }>).detail?.ok === true) {
-        redirectToPlatform(openUrl);
-      }
-    };
+  function startVipActivation() {
+    if (phase !== "offer" || hasRedirected.current || activeAttempt.current || !navigator.onLine) return;
+    const attempt = new AbortController();
+    activeAttempt.current = attempt;
+    setVip("permission");
 
-    window.addEventListener("push-sync-settled", onPushSyncSettled);
-    const redirectTimer = activatingNotifications
-      ? undefined
-      : window.setTimeout(() => redirectToPlatform(openUrl), settings.redirectDelayMs);
-    return () => {
-      window.removeEventListener("push-sync-settled", onPushSyncSettled);
-      window.clearTimeout(redirectTimer);
-    };
-  }, [activatingNotifications, openUrl, redirectToPlatform, settings.redirectDelayMs]);
-
-  function openNow(event: MouseEvent<HTMLAnchorElement>) {
-    if (!openUrl || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
-    event.preventDefault();
-    redirectToPlatform(openUrl);
+    void activateVip(attempt.signal, () => {
+      if (activeAttempt.current === attempt && !attempt.signal.aborted) setVip("sync");
+    }).then((result) => {
+      if (activeAttempt.current !== attempt || attempt.signal.aborted) return;
+      activeAttempt.current = null;
+      setVip(result === "confirmed" ? "done" : "failed");
+    });
   }
 
+  function skipVipOffer() {
+    if (phase !== "offer" || activeAttempt.current) return;
+    dismissVipOffer();
+    setVip("done");
+  }
+
+  const canRetrySettings = phase === "settings-error" || phase === "destination-error";
+  const canOpenManually = Boolean(url) && (phase === "vip-error" || navigationFailed === requestKey);
+  const notice = phase === "offline" ? "Sem conexão. Aguardando a internet voltar."
+    : canRetrySettings ? "Não foi possível preparar a abertura do site."
+    : phase === "permission" ? "Aguardando sua escolha no navegador."
+    : phase === "sync" ? "Confirmando a inscrição no Clube VIP…"
+    : phase === "vip-error" ? "A inscrição VIP não foi confirmada."
+    : canOpenManually ? "A abertura automática não foi concluída."
+    : undefined;
+
   return (
-    <>
-      {settings.notificationsEnabled && (
-        <NotificationVipBanner
-          activating={activatingNotifications}
-          onActivationChange={setActivatingNotifications}
-        />
+    <NativeSplash
+      identity={settings ?? initialIdentity}
+      offline={!online}
+      notice={notice}
+      busy={!notice || phase === "permission" || phase === "sync"}
+      onOpen={canOpenManually ? openDestination : undefined}
+      onRetry={canRetrySettings ? () => setRetry((count) => count + 1) : undefined}
+    >
+      {(phase === "offer" || phase === "permission" || phase === "sync") && (
+        <NotificationVipBanner state={phase} onActivate={startVipActivation} onDismiss={skipVipOffer} />
       )}
-      <NativeSplash
-        appName={settings.appName}
-        logoUrl={settings.logoUrl}
-        iconUrl={getPwaIcons(settings).icon512}
-        offlineIconUrl={isOnline ? undefined : fallbackIcons.icon512}
-        splashImageUrl={settings.splashImageUrl}
-        themeColor={settings.themeColor}
-        backgroundColor={settings.backgroundColor}
-        splashTitle={settings.splashTitle}
-        splashMessage={isOnline ? settings.splashMessage : "Sem conexão. Aguarde a internet voltar."}
-        openUrl={openUrl}
-        supportUrl={settings.supportUrl}
-        hasPlatformError={isOnline && resolvedSettings !== null && !openUrl}
-        onOpen={openNow}
-      >
-        {settings.notificationsEnabled && (
-          <details className="mt-1">
-            <summary className="cursor-pointer rounded px-3 py-2 text-sm font-semibold text-slate-700 focus-visible:outline-2">
-              Notificações
-            </summary>
-            <div className="mx-auto mt-2 w-fit max-w-full">
-              <NotificationButton
-                activating={activatingNotifications}
-                onActivationChange={setActivatingNotifications}
-                themeColor={settings.themeColor}
-              />
-            </div>
-          </details>
-        )}
-      </NativeSplash>
-    </>
+    </NativeSplash>
   );
 }

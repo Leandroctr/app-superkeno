@@ -1,7 +1,8 @@
 "use client";
 
 import Image from "next/image";
-import { useMemo, useRef, useState } from "react";
+import { useRef, useState } from "react";
+import { NativeSplash } from "@/components/native-splash";
 import type { ChangeEvent } from "react";
 import type { AppSettings } from "@/lib/app-settings";
 
@@ -246,11 +247,6 @@ export function AdminSettingsForm({ initialSettings }: AdminSettingsFormProps) {
   });
   const inputRefs = useRef<Partial<Record<AssetKey, HTMLInputElement | null>>>({});
 
-  const appInitial =
-    settings.appShortName.trim().charAt(0).toUpperCase() ||
-    settings.appName.trim().charAt(0).toUpperCase() ||
-    "A";
-
   const checklist = [
     ["Nome do aplicativo", settings.appName],
     ["URL da plataforma", settings.platformUrl && settings.platformUrl !== "#"],
@@ -263,19 +259,6 @@ export function AdminSettingsForm({ initialSettings }: AdminSettingsFormProps) {
     ["Suporte", settings.supportUrl && settings.supportUrl !== "#"],
   ] as const;
   const configuredCount = checklist.filter(([, value]) => Boolean(value)).length;
-
-  const previewStyle = useMemo(
-    () => ({
-      backgroundColor: settings.backgroundColor || "#f6f7fb",
-      backgroundImage: settings.splashImageUrl
-        ? `linear-gradient(rgba(246, 247, 251, 0.86), rgba(246, 247, 251, 0.92)), url("${settings.splashImageUrl}")`
-        : undefined,
-      backgroundPosition: "center",
-      backgroundSize: "cover",
-      color: "#0f172a",
-    }),
-    [settings.backgroundColor, settings.splashImageUrl],
-  );
 
   function updateField<Key extends keyof AppSettings>(
     key: Key,
@@ -449,9 +432,9 @@ export function AdminSettingsForm({ initialSettings }: AdminSettingsFormProps) {
             </label>
 
             <label className="grid gap-2 text-sm font-semibold text-slate-700">
-              Tempo antes de abrir o site
+              Janela do convite do Clube VIP
               <span className="text-xs font-medium leading-5 text-slate-500">
-                Tempo em milissegundos.
+                Tempo em milissegundos, contado quando o convite fica visível para quem pode se inscrever. A janela efetiva fica entre 4 e 20 segundos. Os demais usuários abrem o site assim que o destino está pronto.
               </span>
               <input
                 className="min-h-11 rounded-lg border border-slate-200 px-3 text-base font-normal outline-none focus:border-slate-400"
@@ -606,11 +589,9 @@ export function AdminSettingsForm({ initialSettings }: AdminSettingsFormProps) {
 
             <section className="grid gap-4 rounded-lg border border-slate-200 p-4">
               <div>
-                <h3 className="text-base font-black">Splash Animada (HTML)</h3>
+                <h3 className="text-base font-black">Arquivo HTML legado</h3>
                 <p className="mt-1 text-sm leading-6 text-slate-500">
-                  Novos uploads HTML foram desativados por seguranca. Uma splash
-                  legada ja configurada continua ativa ate ser removida; para novas
-                  configuracoes, use a imagem de splash.
+                  Novos uploads HTML foram desativados por seguranca. O arquivo legado fica registrado como histórico. A abertura usa o Splash nativo do aplicativo. Para ajustar o visual, configure o logotipo, as cores e a imagem complementar.
                 </p>
               </div>
 
@@ -619,11 +600,11 @@ export function AdminSettingsForm({ initialSettings }: AdminSettingsFormProps) {
                   <p className="font-semibold text-slate-900">
                     Arquivo HTML legado configurado
                   </p>
-                  <p className="mt-1 font-semibold text-emerald-700">Ativa — tem prioridade sobre a imagem</p>
+                  <p className="mt-1">Registro histórico inerte.</p>
                 </div>
               ) : (
                 <p className="rounded-lg bg-slate-50 px-3 py-3 text-sm font-medium text-slate-500">
-                  Nenhum arquivo HTML enviado. A splash estatica sera usada.
+                  Nenhum arquivo HTML legado registrado.
                 </p>
               )}
 
@@ -723,63 +704,8 @@ export function AdminSettingsForm({ initialSettings }: AdminSettingsFormProps) {
         </section>
 
         <section className="rounded-lg bg-white p-5 shadow-sm">
-          <h2 className="mb-4 text-lg font-black">Previa da splash</h2>
-          {settings.splashHtmlUrl ? (
-            <div className="mb-3 rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-sm font-semibold text-emerald-800">
-              Splash HTML ativa — o HTML animado sera exibido no lugar desta previa.{" "}
-              <a
-                className="underline"
-                href={settings.splashHtmlUrl}
-                rel="noopener noreferrer"
-                target="_blank"
-              >
-                Ver HTML
-              </a>
-            </div>
-          ) : null}
-          <div
-            className="grid min-h-96 place-items-center rounded-lg px-5 py-8 text-center"
-            style={previewStyle}
-          >
-            <div className="flex max-w-xs flex-col items-center">
-              {settings.logoUrl ? (
-                <Image
-                  alt={`${settings.appName} logo`}
-                  className="size-20 rounded-3xl object-cover shadow-xl shadow-slate-900/15"
-                  height={80}
-                  src={settings.logoUrl}
-                  unoptimized
-                  width={80}
-                />
-              ) : (
-                <div
-                  className="grid size-20 place-items-center rounded-3xl text-3xl font-bold text-white shadow-xl shadow-slate-900/15"
-                  style={{ backgroundColor: settings.themeColor || "#101828" }}
-                >
-                  {appInitial}
-                </div>
-              )}
-
-              <h3 className="mt-6 text-2xl font-bold tracking-normal">
-                {settings.splashTitle || settings.appName}
-              </h3>
-              <p className="mt-3 text-sm font-medium leading-6 text-slate-600">
-                {settings.splashMessage || "Carregando ambiente seguro..."}
-              </p>
-              <div
-                aria-hidden="true"
-                className="mt-7 size-9 rounded-full border-4 border-slate-200"
-                style={{ borderTopColor: settings.themeColor || "#101828" }}
-              />
-              <button
-                className="mt-8 rounded-full px-5 py-2.5 text-sm font-bold text-white shadow-lg shadow-slate-900/15"
-                style={{ backgroundColor: settings.themeColor || "#101828" }}
-                type="button"
-              >
-                Abrir agora
-              </button>
-            </div>
-          </div>
+          <h2 className="mb-4 text-lg font-black">Prévia do Splash</h2>
+          <NativeSplash identity={settings} preview />
         </section>
       </aside>
     </div>
