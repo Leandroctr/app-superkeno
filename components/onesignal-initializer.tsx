@@ -1,7 +1,9 @@
 "use client";
 
 import { useEffect } from "react";
+import { usePathname } from "next/navigation";
 import OneSignal from "react-onesignal";
+import { completeVipActivation, splashTiming, type VipAvailability } from "@/lib/splash-launcher";
 
 declare global {
   interface Window {
@@ -10,60 +12,102 @@ declare global {
 }
 
 const isDevelopment = process.env.NODE_ENV !== "production";
-let oneSignalReady = false;
+const dismissKey = "vipBannerDismissedUntil";
+const sdkListeners = new Set<() => void>();
+const sends = new Map<string, Promise<boolean>>();
+let sdkStatus: "pending" | "ready" | "unavailable" = "pending";
+let pendingPermission: Promise<boolean> | undefined;
 
-export function isOneSignalReady() {
-  return oneSignalReady;
-}
-
-export async function requestPushSubscription() {
-  if (!oneSignalReady || typeof Notification === "undefined" || Notification.permission === "denied") {
-    return false;
-  }
-  if (Notification.permission === "granted") {
-    await OneSignal.User.PushSubscription.optIn();
-    return true;
-  }
-  return OneSignal.Notifications.requestPermission();
-}
-
-function debugLog(message: string, metadata?: Record<string, unknown>) {
-  if (isDevelopment) {
-    console.log("[OS]", message, metadata ?? "");
-  }
+function debugLog(message: string) {
+  if (isDevelopment) console.log("[OS]", message);
 }
 
 function debugWarn(message: string) {
-  if (isDevelopment) {
-    console.warn("[OS]", message);
-  }
+  if (isDevelopment) console.warn("[OS]", message);
 }
 
-function debugError(message: string, error?: unknown) {
-  if (isDevelopment) {
-    const candidate = error instanceof Error ? error.name : "UnknownError";
-    const errorName = /^[a-zA-Z0-9._:-]+$/.test(candidate)
-      ? candidate.slice(0, 64)
-      : "UnknownError";
-    console.error("[OS]", message, {
-      errorName,
-    });
-  }
+function debugError(message: string, error: unknown) {
+  if (!isDevelopment) return;
+  const name = error instanceof Error ? error.name : "UnknownError";
+  const errorName = /^[a-zA-Z0-9._:-]{1,64}$/.test(name) ? name : "UnknownError";
+  console.error("[OS]", message, { errorName });
 }
 
-// Sem inscrição ativa ou com falha, o launcher mantém seu temporizador.
-function dispatchPushSyncSettled(ok: boolean) {
-  window.dispatchEvent(new CustomEvent("push-sync-settled", { detail: { ok } }));
+function emitAvailability() {
+  for (const notify of sdkListeners) notify();
+}
+
+export function subscribeVipAvailability(notify: () => void) {
+  sdkListeners.add(notify);
+  window.addEventListener("storage", notify);
+  return () => {
+    sdkListeners.delete(notify);
+    window.removeEventListener("storage", notify);
+  };
+}
+
+function activeSubscription() {
+  if (sdkStatus !== "ready" || typeof Notification === "undefined" || Notification.permission !== "granted") {
+    return null;
+  }
+  const subscription = OneSignal.User.PushSubscription;
+  return (subscription.optedIn && subscription.id) || null;
+}
+
+export function getVipAvailability(): VipAvailability {
+  if (typeof Notification === "undefined" || Notification.permission === "denied" ||
+      sdkStatus === "unavailable" || activeSubscription()) {
+    return "bypass";
+  }
+  try {
+    if (Date.now() < Number(window.localStorage.getItem(dismissKey))) return "bypass";
+  } catch {
+    // The invitation still works when the browser denies access to storage.
+  }
+  if (pendingPermission) return "bypass";
+  // An opted-in browser can still be restoring its subscription ID.
+  if (sdkStatus === "ready" && OneSignal.User.PushSubscription.optedIn) return "pending";
+  return sdkStatus === "ready" ? "eligible" : "pending";
+}
+
+export function dismissVipOffer() {
+  try {
+    window.localStorage.setItem(dismissKey, String(Date.now() + 24 * 60 * 60 * 1000));
+  } catch {
+    // The launcher also records the choice for the current opening.
+  }
+  emitAvailability();
+}
+
+export function requestPushSubscription() {
+  if (pendingPermission) return Promise.resolve(false);
+  if (sdkStatus !== "ready" || !navigator.onLine || typeof Notification === "undefined" ||
+      Notification.permission === "denied") return Promise.resolve(false);
+
+  async function request() {
+    if (Notification.permission === "granted") {
+      await OneSignal.User.PushSubscription.optIn();
+      return true;
+    }
+    return OneSignal.Notifications.requestPermission();
+  }
+
+  pendingPermission = request().finally(() => {
+    pendingPermission = undefined;
+    emitAvailability();
+  });
+  return pendingPermission;
 }
 
 async function sendSubscription(id: string): Promise<boolean> {
+  const controller = new AbortController();
+  const timer = window.setTimeout(() => controller.abort(), splashTiming.synchronization);
   try {
     const response = await fetch("/api/push/subscribe", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      // keepalive garante que a requisicao nao seja abortada pelo navegador
-      // se o redirect de topo para platformUrl disparar logo em seguida.
       keepalive: true,
+      signal: controller.signal,
       body: JSON.stringify({
         onesignalId: id,
         permissionStatus: Notification.permission,
@@ -71,81 +115,79 @@ async function sendSubscription(id: string): Promise<boolean> {
         deviceType: "web",
       }),
     });
-
     return response.ok;
-  } catch (err) {
-    debugError("Falha ao sincronizar inscricao push.", err);
+  } catch (error) {
+    debugError("Falha ao sincronizar inscrição.", error);
     return false;
+  } finally {
+    window.clearTimeout(timer);
   }
 }
 
+function synchronize(id: string) {
+  const current = sends.get(id);
+  if (current) return current;
+  const next = sendSubscription(id).finally(() => sends.delete(id));
+  sends.set(id, next);
+  return next;
+}
+
+export function activateVip(signal: AbortSignal, onSynchronization: () => void) {
+  return completeVipActivation({
+    requestPermission: requestPushSubscription,
+    activeSubscription,
+    subscribe: subscribeVipAvailability,
+    synchronize,
+  }, signal, onSynchronization);
+}
+
 export function OneSignalInitializer() {
+  const pathname = usePathname();
+
   useEffect(() => {
-    if (window.__ONESIGNAL_INITED__) return;
-    window.__ONESIGNAL_INITED__ = true;
+    if (pathname === "/admin" || pathname?.startsWith("/admin/")) return;
 
-    const appId = process.env.NEXT_PUBLIC_ONESIGNAL_APP_ID;
+    function initialize() {
+      if (!navigator.onLine || window.__ONESIGNAL_INITED__) return;
+      window.__ONESIGNAL_INITED__ = true;
+      const appId = process.env.NEXT_PUBLIC_ONESIGNAL_APP_ID;
 
-    debugLog("OneSignal init start.", {
-      hasAppId: Boolean(appId),
-      serviceWorkerSupported: "serviceWorker" in navigator,
-      notificationSupported: "Notification" in window,
-    });
+      function unavailable(error?: unknown) {
+        sdkStatus = "unavailable";
+        emitAvailability();
+        if (error) debugError("Inicialização indisponível.", error);
+      }
 
-    if (!appId) {
-      debugWarn("OneSignal App ID ausente; inicializacao cancelada.");
-      dispatchPushSyncSettled(false);
-      return;
+      if (!appId) {
+        debugWarn("OneSignal sem App ID configurado.");
+        unavailable();
+        return;
+      }
+
+      void OneSignal.init({
+        appId,
+        autoResubscribe: true,
+        serviceWorkerOverrideForTypical: true,
+        serviceWorkerParam: { scope: "/onesignal/" },
+        serviceWorkerPath: "OneSignalSDKWorker.js",
+      }).then(() => {
+        sdkStatus = "ready";
+        debugLog("SDK pronto.");
+        function subscriptionChanged() {
+          const id = activeSubscription();
+          if (id) void synchronize(id);
+          emitAvailability();
+        }
+        OneSignal.User.PushSubscription.addEventListener("change", subscriptionChanged);
+        OneSignal.Notifications.addEventListener("permissionChange", emitAvailability);
+        subscriptionChanged();
+      }).catch(unavailable);
     }
 
-    debugLog("Calling OneSignal.init().");
-
-    void OneSignal.init({
-      appId,
-      autoResubscribe: true,
-      // Keep the existing worker URL for subscribers and reserve root scope for the PWA worker.
-      serviceWorkerOverrideForTypical: true,
-      serviceWorkerParam: { scope: "/onesignal/" },
-      serviceWorkerPath: "OneSignalSDKWorker.js",
-    }).then(async () => {
-      debugLog("OneSignal init resolved.", {
-        hasActiveSubscription: Boolean(OneSignal.User.PushSubscription.id),
-        optedIn: OneSignal.User.PushSubscription.optedIn,
-        permission: OneSignal.Notifications.permission,
-      });
-
-      OneSignal.User.PushSubscription.addEventListener("change", (event) => {
-        const { id, optedIn } = event.current;
-        debugLog("Push subscription state changed.", {
-          hasSubscriptionId: Boolean(id),
-          optedIn,
-        });
-        if (id && optedIn) {
-          void sendSubscription(id).then((ok) => {
-            debugLog(ok ? "Subscription sync succeeded." : "Subscription sync failed.");
-            dispatchPushSyncSettled(ok);
-          });
-        }
-      });
-
-      const currentId = OneSignal.User.PushSubscription.id;
-      const currentOptedIn = OneSignal.User.PushSubscription.optedIn;
-      oneSignalReady = true;
-
-      if (currentId && currentOptedIn) {
-        debugLog("Active subscription found; syncing.");
-        const ok = await sendSubscription(currentId);
-        debugLog(ok ? "Initial subscription sync succeeded." : "Initial subscription sync failed.");
-        dispatchPushSyncSettled(ok);
-      } else {
-        debugLog("No active subscription to sync.");
-        dispatchPushSyncSettled(false);
-      }
-    }).catch((error: unknown) => {
-      debugError("OneSignal init failed.", error);
-      dispatchPushSyncSettled(false);
-    });
-  }, []);
+    initialize();
+    window.addEventListener("online", initialize);
+    return () => window.removeEventListener("online", initialize);
+  }, [pathname]);
 
   return null;
 }
