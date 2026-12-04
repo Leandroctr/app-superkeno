@@ -11,7 +11,7 @@ export const getAppSettings = cache(async function getAppSettings() {
   const hostname = extractHostname(appConfig.publicUrl);
   const startMs = Date.now();
 
-  if (!supabase) {
+  if (!supabase || !hostname) {
     logServerWarn("settings_fetch_skip", { tenantDomain: hostname, reason: "supabase_not_configured", source: "env" });
     return getFallbackAppSettings();
   }
@@ -20,6 +20,7 @@ export const getAppSettings = cache(async function getAppSettings() {
     .from("app_settings")
     .select("*")
     .eq("tenant_domain", hostname)
+    .abortSignal(AbortSignal.timeout(4500))
     .maybeSingle();
 
   const durationMs = Date.now() - startMs;
@@ -29,8 +30,9 @@ export const getAppSettings = cache(async function getAppSettings() {
     return getFallbackAppSettings();
   }
 
-  if (!data) {
+  if (data?.tenant_domain !== hostname) {
     logServerWarn("settings_fetch_not_found", { tenantDomain: hostname, source: "env", durationMs });
+    return getFallbackAppSettings();
   }
 
   return settingsRowToAppSettings(data);

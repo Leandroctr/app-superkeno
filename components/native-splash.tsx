@@ -3,10 +3,10 @@
 import Image from "next/image";
 import { useId, useState, type CSSProperties, type ReactNode } from "react";
 import type { AppSettings } from "@/lib/app-settings";
-import { fallbackIcons } from "@/lib/pwa-icon-assets";
+import { fallbackIcons, splashLogoUrl } from "@/lib/pwa-icon-assets";
+import { identityColor, publicImageUrl, resolvePwaIdentity } from "@/lib/pwa-identity";
+import { bundledSplashMark } from "@/lib/splash-offline-mark";
 import styles from "./native-splash.module.css";
-
-export const splashLogoUrl = "/pwa/superkeno-splash-logo.png";
 
 export type SplashIdentity = Pick<AppSettings,
   "appName" | "logoUrl" | "icon512Url" | "splashImageUrl" |
@@ -24,27 +24,12 @@ type NativeSplashProps = {
   children?: ReactNode;
 };
 
-function imageSource(value: string) {
-  const source = value.trim();
-  return /^(?:https:\/\/|\/(?![/\\]))/i.test(source) ? source : "";
-}
-
-function getLogo(identity: SplashIdentity, offline: boolean) {
-  const configured = imageSource(identity.logoUrl);
-  // The historical upload uses the install icon as a logo. Later logo uploads take precedence.
-  if (offline || !configured || configured === identity.icon512Url.trim() ||
-      /(?:\/|-)superkeno-icon-512\.png(?:[?#]|$)/i.test(configured)) return splashLogoUrl;
-  return configured;
-}
-
-function safeColor(value: string, fallback: string) {
-  return /^#(?:[\da-f]{3}|[\da-f]{6})$/i.test(value) ? value : fallback;
-}
-
 function SplashMark({ logo, appName }: { logo: string; appName: string }) {
   const [source, setSource] = useState(logo);
   const isContingency = source === fallbackIcons.icon512;
-  const nextSource = source === splashLogoUrl ? fallbackIcons.icon512 : splashLogoUrl;
+  const isBundledMark = source === bundledSplashMark;
+  const nextSource = isContingency ? bundledSplashMark :
+    source === splashLogoUrl ? fallbackIcons.icon512 : splashLogoUrl;
   return (
     <div className={styles.mark}>
       <Image
@@ -53,11 +38,11 @@ function SplashMark({ logo, appName }: { logo: string; appName: string }) {
         height={800}
         width={800}
         loading="eager"
-        onError={isContingency ? undefined : () => {
+        onError={isBundledMark ? undefined : () => {
           setSource((current) => current === source ? nextSource : current);
         }}
         // Keep the exact cache key under both old and new workers.
-        overrideSrc={source === splashLogoUrl || isContingency ? source : undefined}
+        overrideSrc={source === splashLogoUrl || isContingency || isBundledMark ? source : undefined}
         src={source}
         unoptimized
       />
@@ -71,11 +56,11 @@ export function NativeSplash({
   const titleId = useId();
   const Surface = preview ? "div" : "main";
   const Title = preview ? "h3" : "h1";
-  const logo = getLogo(identity, offline);
-  const artwork = offline ? "" : imageSource(identity.splashImageUrl);
+  const logo = offline ? splashLogoUrl : resolvePwaIdentity(identity).logoUrl;
+  const artwork = offline ? "" : publicImageUrl(identity.splashImageUrl);
   const style = {
-    "--splash-theme": safeColor(identity.themeColor, "#c4a454"),
-    "--splash-background": safeColor(identity.backgroundColor, "#0b3829"),
+    "--splash-theme": identityColor(identity.themeColor, "#ff0000"),
+    "--splash-background": identityColor(identity.backgroundColor, "#fbf17e"),
   } as CSSProperties;
 
   return (

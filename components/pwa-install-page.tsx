@@ -258,8 +258,11 @@ export function PwaInstallPage({ brand }: { brand: InstallBrand }) {
     <main className={styles.page} style={pageStyle}>
       <div className={styles.content}>
         <header className={styles.brand}>
+          {brand.logoUrl && (
+            <Image alt={"Logotipo de " + brand.name} className={styles.brandLogo} height={96} width={264} src={brand.logoUrl} unoptimized />
+          )}
           {brand.iconUrl && (
-            <Image alt="" className={styles.appIcon} height={112} width={112} src={brand.iconUrl} unoptimized />
+            <Image alt="" className={styles.appIcon} height={48} width={48} src={brand.iconUrl} unoptimized />
           )}
           <div>
             <h1>{brand.name}</h1>

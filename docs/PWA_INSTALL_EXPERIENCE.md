@@ -248,3 +248,7 @@ O worker principal v4 preserva os escopos, filtros, exclusões de admin/API e CS
 O cache `superkeno-offline-v4` fica fora do prefixo limpo pelo worker v3. Durante a atualização, o HTML novo tenta o PNG transparente da marca e, se ele falhar, usa o ícone de 512 px já preparado pelo worker anterior. Se faltar um recurso essencial, o worker novo interrompe a instalação e preserva o controlador ativo e o último fallback válido.
 
 Para rollback, use o deployment de Production que corresponde ao baseline `e118955e019868d7fb697cf9ea0935f35d7add24`. Teste o retorno no mesmo perfil, com o cache e a inscrição VIP preservados.
+
+## White Label V2.3
+
+A candidata usa a arquitetura integrada da base df31c62b0351015f5f4855b4ef921475df908a81. A identidade visual é separada dos settings que habilitam a navegação comercial. O Splash usa contingência local e o manifest preserva a identidade de instalação. O worker v5 usa superkeno-offline-v5 e preserva o namespace de rollback superkeno-offline-v4. Os escopos de OneSignal seguem o deployment atual. A homologação neste Preview contempla apenas a sua própria origem.

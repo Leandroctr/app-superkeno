@@ -24,7 +24,7 @@ function readEnv(name: string, fallback = "") {
   return process.env[name] || fallback;
 }
 
-const defaultName = "App Big";
+const defaultName = "SuperKeno";
 const defaultDescription = "PWA mobile-first para acesso rapido a plataforma.";
 
 export const appConfig: AppConfig = {
@@ -35,8 +35,8 @@ export const appConfig: AppConfig = {
   supportUrl: readEnv("NEXT_PUBLIC_SUPPORT_URL", "#"),
   publicUrl: readEnv("NEXT_PUBLIC_PUBLIC_URL"),
   logoUrl: readEnv("NEXT_PUBLIC_LOGO_URL"),
-  themeColor: readEnv("NEXT_PUBLIC_THEME_COLOR", "#101828"),
-  backgroundColor: readEnv("NEXT_PUBLIC_BACKGROUND_COLOR", "#f6f7fb"),
+  themeColor: readEnv("NEXT_PUBLIC_THEME_COLOR", "#ff0000"),
+  backgroundColor: readEnv("NEXT_PUBLIC_BACKGROUND_COLOR", "#fbf17e"),
   oneSignalAppId: readEnv("NEXT_PUBLIC_ONESIGNAL_APP_ID"),
   supabaseUrl: readEnv("NEXT_PUBLIC_SUPABASE_URL"),
   supabaseAnonKey: readEnv("NEXT_PUBLIC_SUPABASE_ANON_KEY"),

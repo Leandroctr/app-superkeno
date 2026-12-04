@@ -6,6 +6,9 @@ export const fallbackIcons = {
   icon512: "/icons/superkeno-icon-512.png",
 };
 
+export const splashLogoUrl = "/pwa/superkeno-splash-logo.png";
+export const appleTouchIcon = { url: "/apple-touch-icon.png", sizes: "180x180" };
+
 const publicStorage = "https://myivwdbnpbuooncehwds.supabase.co/storage/v1/object/public/app-assets";
 const previousIcons = {
   favicon: `${publicStorage}/favicon/1783113852524-dccfb69b-f602-4fcf-9f93-3b00ad91f335-favicon_32x32-2-.png`,

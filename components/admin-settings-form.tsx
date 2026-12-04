@@ -1,5 +1,7 @@
 "use client";
 
+import { storeVisualSnapshot } from "@/lib/pwa-identity";
+
 import Image from "next/image";
 import { useRef, useState } from "react";
 import { NativeSplash } from "@/components/native-splash";
@@ -153,14 +155,6 @@ const coreFields = [
     help: "Mensagem exibida antes do redirecionamento.",
   },
 ] as const;
-
-function formatDimension(meta?: AssetMeta) {
-  if (!meta?.width || !meta.height) {
-    return "Dimensoes nao detectadas";
-  }
-
-  return `${meta.width}x${meta.height} px`;
-}
 
 function getQuality(config: AssetConfig, sizeKb: number) {
   if (sizeKb <= config.idealKb) {
@@ -355,6 +349,7 @@ export function AdminSettingsForm({ initialSettings }: AdminSettingsFormProps) {
     }
 
     setSettings(result.settings);
+    storeVisualSnapshot(settings.tenantDomain ?? "", result.settings);
     setStatus({
       type: "success",
       message: "Configuracoes salvas com sucesso.",

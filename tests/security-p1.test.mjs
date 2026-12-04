@@ -177,9 +177,9 @@ test("M-2 keeps the baseline with missing or invalid build configuration", async
 
 test("offline documents have a dedicated same-origin URL and CDN no-store", async () => {
   const rules = await headersForBuildAppId("123e4567-e89b-42d3-a456-426614174000");
-  assert.deepEqual(await nextConfig.rewrites(), [{ source: "/pwa-offline", destination: "/" }]);
-  assert.deepEqual(rules.filter((rule) => rule.source === "/pwa-offline"), [{
-    source: "/pwa-offline",
+  assert.deepEqual(await nextConfig.rewrites(), [{ source: "/pwa-offline-v5", destination: "/" }]);
+  assert.deepEqual(rules.filter((rule) => rule.source === "/pwa-offline-v5"), [{
+    source: "/pwa-offline-v5",
     headers: [
       { key: "Cache-Control", value: "no-cache, max-age=0, must-revalidate" },
       { key: "CDN-Cache-Control", value: "no-store" },
