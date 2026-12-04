@@ -148,9 +148,11 @@ Antes de qualquer desenvolvimento, ler: `docs/TENANT_DOMAIN_AUDIT.md`.
 
 ### Estado da remediação CETEC (2026-09-03)
 
-A remediação CETEC de código está **CONCLUÍDA**. **Pendências técnicas CETEC abertas: 0.**
+Em 03/09/2026, o registro interno indicava conclusão das correções de código daquele lote e zero pendências técnicas então identificadas.
 
-Não reabrir nem repetir essas correções. O detalhamento está em `docs/AUDIT_REPORT.md`, seção 18.
+O histórico do lote está em `docs/AUDIT_REPORT.md`, seção 18. Para decisões atuais, confronte o commit, a configuração efetiva e as evidências verificáveis com os documentos oficiais do auditor para o escopo e o corte correspondentes. Reavalie um apontamento quando houver evidência nova, mudança de escopo ou divergência, e registre a decisão e as verificações.
+
+Separe avaliação interna, homologação operacional e certificação externa. A avaliação interna registra o estado observado, enquanto a certificação CETEC depende da declaração formal do auditor. A adenda de 18/09/2026, conforme comunicada pelo responsável, documenta o encerramento histórico de 23/23 apontamentos e R-1 no corte de 17/09/2026 para os seis PWAs originais. Mantenha R-2 a R-15 como referências do auditor e INT-01 a INT-14 como observações internas.
 
 Permanecem fora do código, como validações futuras/externas — não são pendências CETEC:
 
