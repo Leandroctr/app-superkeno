@@ -69,6 +69,7 @@ export function getReadableTextColor(backgroundColor: string): "#ffffff" | "#111
 
 export type InstallBrand = {
   name: string;
+  logoUrl?: string;
   iconUrl?: string;
   installUrl?: string;
   themeColor: string;

@@ -25,11 +25,17 @@
   overflow-wrap: anywhere;
 }
 
+.brandLogo {
+  width: min(70vw, 16.5rem);
+  height: 6rem;
+  object-fit: contain;
+}
+
 .appIcon {
-  width: clamp(6rem, 30vw, 7rem);
+  width: 3rem;
   height: auto;
   aspect-ratio: 1;
-  border: 5px solid white;
+  border: 2px solid white;
   border-radius: 25%;
   background: white;
   object-fit: contain;
