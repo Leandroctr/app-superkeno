@@ -652,10 +652,9 @@ export function AdminSettingsForm({ initialSettings }: AdminSettingsFormProps) {
         <div className="rounded-lg bg-white p-5 shadow-sm">
           <div className="flex flex-wrap items-center gap-3">
             <button
-              className="min-h-11 rounded-lg px-5 text-sm font-bold text-white disabled:cursor-not-allowed disabled:opacity-70"
+              className="primary min-h-11 px-5 text-sm font-bold disabled:cursor-not-allowed disabled:opacity-70"
               disabled={status.type === "loading"}
               onClick={saveSettings}
-              style={{ backgroundColor: settings.themeColor || "#101828" }}
               type="button"
             >
               {status.type === "loading" ? "Salvando..." : "Salvar configuracoes"}

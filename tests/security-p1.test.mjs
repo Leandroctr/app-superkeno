@@ -152,6 +152,11 @@ test("M-2 adds only the configured JSONP script to root HTML requests", async ()
     { type: "header", key: "rsc" },
     { type: "header", key: "next-router-prefetch" },
     { type: "header", key: "next-router-segment-prefetch" },
+    { type: "query", key: "code" },
+    { type: "query", key: "token_hash" },
+    { type: "query", key: "type" },
+    { type: "query", key: "error_code" },
+    { type: "query", key: "error_description" },
   ]);
   assert.deepEqual(document.headers, [
     {

@@ -87,6 +87,11 @@ const nextConfig: NextConfig = {
             { type: "header", key: "rsc" },
             { type: "header", key: "next-router-prefetch" },
             { type: "header", key: "next-router-segment-prefetch" },
+            { type: "query", key: "code" },
+            { type: "query", key: "token_hash" },
+            { type: "query", key: "type" },
+            { type: "query", key: "error_code" },
+            { type: "query", key: "error_description" },
           ],
           // Next.js replaces the matching global header with this complete policy.
           headers: [

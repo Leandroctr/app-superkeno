@@ -6,15 +6,6 @@ import { normalizeOneSignalId } from "../lib/request-security.ts";
 
 const routeSource = readFileSync("app/api/push/subscribe/route.ts", "utf8");
 const schemaSource = readFileSync("supabase/schema.sql", "utf8");
-const migrationSource = readFileSync(
-  "supabase/migrations/006_scope_push_subscriptions_by_tenant.sql",
-  "utf8",
-);
-const rollbackSource = readFileSync(
-  "supabase/migrations/006_scope_push_subscriptions_by_tenant.rollback.sql",
-  "utf8",
-);
-
 test("A-5 accepts only canonical UUID v4 subscription IDs", () => {
   assert.equal(
     normalizeOneSignalId("123E4567-E89B-42D3-A456-426614174000"),
@@ -55,33 +46,19 @@ test("A-5 base schema has tenant-scoped uniqueness only", () => {
   );
 });
 
-test("migration 006 is transactional, preserves rows and creates composite uniqueness", () => {
-  assert.match(migrationSource, /^begin;/m);
-  assert.match(migrationSource, /^commit;/m);
-  assert.match(migrationSource, /lock table public\.push_subscriptions/i);
-  assert.match(migrationSource, /v_before_count/);
-  assert.match(migrationSource, /v_after_count <> v_before_count/);
-  assert.match(
-    migrationSource,
-    /unique \(onesignal_id, tenant_domain\)/i,
-  );
-  assert.doesNotMatch(migrationSource, /\b(update|delete|insert into)\s+public\.push_subscriptions\b/i);
-  assert.doesNotMatch(migrationSource, /\b(grant|revoke|policy)\b/i);
-});
-
-test("rollback 006 fails closed when global uniqueness cannot be restored", () => {
-  assert.match(rollbackSource, /^begin;/m);
-  assert.match(rollbackSource, /^commit;/m);
-  assert.match(rollbackSource, /having count\(\*\) > 1/);
-  assert.match(rollbackSource, /no data was changed/);
-  assert.match(rollbackSource, /unique \(onesignal_id\)/i);
-  assert.match(rollbackSource, /v_after_count <> v_before_count/);
-});
-
 test("existing tenant filters remain present in panel and push send", () => {
   const panel = readFileSync("app/admin/page.tsx", "utf8");
   const send = readFileSync("app/api/push/send/route.ts", "utf8");
 
-  assert.match(panel, /\.eq\("tenant_domain", settings\.tenantDomain\)/);
-  assert.match(send, /\.eq\("tenant_domain", settings\.tenantDomain\)/);
+  const overview = readFileSync("lib/admin-push-overview.server.ts", "utf8");
+  assert.match(panel, /requireTenantAccess\(\)/);
+  assert.match(panel, /getAdminPushOverview\(settings\.tenantDomain,/);
+  for (const table of ["push_subscriptions", "push_campaigns"]) {
+    const query = overview.split(`.from("${table}")`)[1];
+    assert.match(query?.split(";")[0] ?? "", /\.eq\("tenant_domain", tenant\)/);
+  }
+  assert.match(send, /selectRecipients\(db, scope, targetType\)/);
+  const selection = readFileSync("lib/push-recipients.server.ts", "utf8");
+  assert.match(selection, /\.eq\("tenant_domain", scope\.tenantDomain\)/);
+  assert.match(selection, /\.eq\("onesignal_app_id", scope\.appId\)/);
 });

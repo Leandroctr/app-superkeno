@@ -3,6 +3,7 @@
 import { useEffect } from "react";
 import { usePathname } from "next/navigation";
 import OneSignal from "react-onesignal";
+import { getRootAdminAuthCallbackTarget } from "@/lib/admin-invite";
 import { completeVipActivation, splashTiming, type VipAvailability } from "@/lib/splash-launcher";
 
 declare global {
@@ -148,6 +149,8 @@ export function OneSignalInitializer() {
     if (pathname === "/admin" || pathname?.startsWith("/admin/")) return;
 
     function initialize() {
+      const { pathname, search, hash } = window.location;
+      if (pathname === "/" && getRootAdminAuthCallbackTarget(search, hash)) return;
       if (!navigator.onLine || window.__ONESIGNAL_INITED__) return;
       window.__ONESIGNAL_INITED__ = true;
       const appId = process.env.NEXT_PUBLIC_ONESIGNAL_APP_ID;

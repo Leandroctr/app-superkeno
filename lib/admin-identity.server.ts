@@ -1,6 +1,7 @@
 import "server-only";
 
 import { cache } from "react";
+import { isAdminMfaAssuranceSatisfied } from "@/lib/admin-mfa";
 import { extractHostname } from "@/lib/app-settings";
 import { appConfig } from "@/lib/app-config";
 import { createSupabaseSessionClient } from "@/lib/supabase/admin-session";
@@ -69,7 +70,7 @@ async function findActiveAdminByAuthUserId(
   };
 }
 
-async function hasTenantAccess(admin: CurrentAdmin, tenantDomain: string) {
+export async function hasTenantAccess(admin: Pick<CurrentAdmin, "role" | "id">, tenantDomain: string) {
   if (admin.role === "super_admin") {
     return true;
   }
@@ -123,44 +124,25 @@ const getAuthenticatedAdmin = cache(
   },
 );
 
-type AdminMfaAssurance = {
-  currentLevel?: string | null;
-  nextLevel?: string | null;
-  currentAuthenticationMethods?: Array<
-    string | { method?: string | null }
-  > | null;
-};
+export const hasRequiredAdminMfa = cache(
+  async (authUserId: string, accessToken?: string): Promise<boolean> => {
+    try {
+      const sessionClient = await createSupabaseSessionClient();
+      if (!sessionClient) {
+        return false;
+      }
 
-export function isAdminMfaAssuranceSatisfied(
-  assurance: AdminMfaAssurance | null | undefined,
-): boolean {
-  return Boolean(
-    assurance?.currentLevel === "aal2" &&
-      assurance.nextLevel === "aal2" &&
-      assurance.currentAuthenticationMethods?.some(
-        (entry) =>
-          entry === "totp" ||
-          (typeof entry === "object" && entry?.method === "totp"),
-      ),
-  );
-}
-
-export async function hasRequiredAdminMfa(): Promise<boolean> {
-  const sessionClient = await createSupabaseSessionClient();
-
-  if (!sessionClient) {
-    return false;
-  }
-
-  try {
-    const { data, error } =
-      await sessionClient.auth.mfa.getAuthenticatorAssuranceLevel();
-
-    return !error && isAdminMfaAssuranceSatisfied(data);
-  } catch {
-    return false;
-  }
-}
+      const { data, error } = await sessionClient.auth.getClaims(accessToken);
+      return (
+        !error &&
+        data?.claims.sub === authUserId &&
+        isAdminMfaAssuranceSatisfied(data.claims)
+      );
+    } catch {
+      return false;
+    }
+  },
+);
 
 export const getAdminPendingMfaForTenant = cache(
   async function getAdminPendingMfaForTenant(): Promise<CurrentAdmin | null> {
@@ -179,7 +161,7 @@ export const getCurrentAdmin = cache(
   async function getCurrentAdmin(): Promise<CurrentAdmin | null> {
     const admin = await getAuthenticatedAdmin();
 
-    if (!admin || !(await hasRequiredAdminMfa())) {
+    if (!admin || !(await hasRequiredAdminMfa(admin.authUserId))) {
       return null;
     }
 
@@ -206,4 +188,13 @@ export async function requireTenantAccess(): Promise<CurrentAdmin | null> {
 
   const tenantDomain = extractHostname(appConfig.publicUrl);
   return (await hasTenantAccess(admin, tenantDomain)) ? admin : null;
+}
+
+export async function hasPendingAdminMfaForTenant() {
+  const admin = await getAdminPendingMfaForTenant();
+  return Boolean(admin && !(await hasRequiredAdminMfa(admin.authUserId)));
+}
+
+export async function getAdminPageRedirect() {
+  return (await hasPendingAdminMfaForTenant()) ? "/admin/mfa" : "/admin/login";
 }
