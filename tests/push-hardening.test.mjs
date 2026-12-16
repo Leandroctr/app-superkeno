@@ -3,9 +3,7 @@ import { readFileSync } from "node:fs";
 import test from "node:test";
 
 import {
-  formatOneSignalError,
   isSafePushTargetUrl,
-  MAX_PUSH_ERROR_MESSAGE_LENGTH,
   resolvePushTargetUrl,
 } from "../lib/push-security.ts";
 
@@ -13,7 +11,7 @@ const baseUrl = "https://pwa.example.test";
 const routeSource = readFileSync("app/api/push/send/route.ts", "utf8");
 const oneSignalSource = readFileSync("components/onesignal-initializer.tsx", "utf8");
 const uploadSource = readFileSync("app/api/admin/upload/route.ts", "utf8");
-const pageSource = readFileSync("app/page.tsx", "utf8") + readFileSync("components/pwa-launcher.tsx", "utf8");
+const pageSource = readFileSync("components/pwa-launcher.tsx", "utf8");
 const settingsSource = readFileSync("lib/app-settings.server.ts", "utf8");
 const apiSettingsSource = readFileSync("app/api/settings/route.ts", "utf8");
 const serverLoggerSource = readFileSync("lib/logger/server.ts", "utf8");
@@ -56,50 +54,12 @@ test("B-2 falls back without returning an unsafe requested target", () => {
   assert.equal(resolvePushTargetUrl("invalid", ["invalid"], baseUrl), "/");
 });
 
-test("B-4 stores only allowlisted OneSignal error fields", () => {
-  const serialized = formatOneSignalError(400, {
-    code: "invalid_request",
-    message: "Invalid notification request",
-    request_id: "req_123",
-    headers: { authorization: "Key simulated-secret" },
-    apiKey: "simulated-secret",
-    recipients: ["subscription-secret"],
-  });
-  const parsed = JSON.parse(serialized);
-
-  assert.deepEqual(parsed, {
-    provider: "onesignal",
-    status: 400,
-    code: "invalid_request",
-    message: "Invalid notification request",
-    requestId: "req_123",
-  });
-  assert.doesNotMatch(serialized, /simulated-secret|subscription-secret|authorization/i);
-});
-
-test("B-4 bounds huge, deeply nested, unexpected, and long responses", () => {
-  const inputs = [
-    { message: "x".repeat(100_000) },
-    { unexpected: { deeply: { nested: { secret: "simulated-secret" } } } },
-    { errors: [{ message: "quoted \\\"message\\\" ".repeat(10_000) }] },
-    null,
-  ];
-
-  for (const input of inputs) {
-    const serialized = formatOneSignalError(503, input);
-    const parsed = JSON.parse(serialized);
-    assert.ok(serialized.length <= MAX_PUSH_ERROR_MESSAGE_LENGTH);
-    assert.equal(parsed.provider, "onesignal");
-    assert.equal(parsed.status, 503);
-    assert.equal(typeof parsed.message, "string");
-    assert.doesNotMatch(serialized, /simulated-secret/);
-  }
-});
-
-test("B-4 route never persists the raw provider response and success clears errors", () => {
-  assert.doesNotMatch(routeSource, /JSON\.stringify\(oneSignalResult\)/);
-  assert.match(routeSource, /formatOneSignalError\(oneSignalResponse\.status, oneSignalResult\)/);
-  assert.match(routeSource, /error_message:\s*oneSignalResponse\.ok\s*\?\s*null/);
+test("B-4 persists only fixed outcome labels and clears errors for clean acceptance", () => {
+  const persisted = routeSource.match(/error_message:[\s\S]*?sent_at:/)?.[0];
+  assert.match(persisted, /state === "accepted" \? null/);
+  assert.match(persisted, /reason: result\.diagnostics\.reason/);
+  assert.match(persisted, /category: result\.diagnostics\.providerErrorCategory/);
+  assert.doesNotMatch(persisted, /payload|body|headers|requestId|\.message|\.errors|\.ids/);
 });
 
 test("B-3 production client source does not expose subscription IDs or stack traces", () => {

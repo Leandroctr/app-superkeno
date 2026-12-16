@@ -14,6 +14,8 @@ import { createSupabaseSessionClient } from "@/lib/supabase/admin-session";
 type LoginPageProps = {
   searchParams: Promise<{
     error?: string;
+    password_reset?: string;
+    activated?: string;
   }>;
 };
 
@@ -109,74 +111,74 @@ async function login(formData: FormData) {
 export default async function AdminLoginPage({ searchParams }: LoginPageProps) {
   const params = await searchParams;
   const hasError = params.error === "1";
+  const hasPasswordReset = params.password_reset === "1";
+  const hasActivatedAccount = params.activated === "1";
   const isRateLimited = params.error === "rate_limited";
   const isSecurityUnavailable = params.error === "security_unavailable";
 
   return (
-    <main
-      className="grid min-h-dvh place-items-center px-5 py-8 text-slate-950"
-      style={{ backgroundColor: appConfig.backgroundColor }}
-    >
-      <section className="w-full max-w-sm">
-        <div className="mb-8">
-          <p className="text-sm font-semibold text-slate-500">
-            {appConfig.shortName}
+    <>
+      <form action={login} className="grid gap-4">
+        <label className="grid gap-2 text-sm font-semibold text-slate-700">
+          Email
+          <input
+            autoComplete="email"
+            className="min-h-12 rounded-lg border border-slate-200 px-3 text-base font-normal outline-none focus:border-slate-400"
+            name="email"
+            required
+            type="email"
+          />
+        </label>
+
+        <label className="grid gap-2 text-sm font-semibold text-slate-700">
+          Senha
+          <input
+            autoComplete="current-password"
+            className="min-h-12 rounded-lg border border-slate-200 px-3 text-base font-normal outline-none focus:border-slate-400"
+            name="password"
+            required
+            type="password"
+          />
+        </label>
+
+        <button
+          className="primary min-h-12 rounded-lg px-4 text-base font-bold text-white"
+          type="submit"
+        >
+          Entrar
+        </button>
+
+        {hasPasswordReset ? (
+          <p className="rounded-lg bg-emerald-50 px-3 py-2 text-sm font-medium text-emerald-800">
+            Senha redefinida com sucesso. Faca login novamente.
           </p>
-          <h1 className="mt-1 text-2xl font-black tracking-normal">
-            Admin MVP
-          </h1>
-        </div>
+        ) : null}
 
-        <form action={login} className="grid gap-4 rounded-lg bg-white p-5 shadow-sm">
-          <label className="grid gap-2 text-sm font-semibold text-slate-700">
-            Email
-            <input
-              autoComplete="email"
-              className="min-h-12 rounded-lg border border-slate-200 px-3 text-base font-normal outline-none focus:border-slate-400"
-              name="email"
-              required
-              type="email"
-            />
-          </label>
+        {hasActivatedAccount ? (
+          <p className="rounded-lg bg-emerald-50 px-3 py-2 text-sm font-medium text-emerald-800">
+            Acesso ativado. Faca login para configurar o autenticador TOTP.
+          </p>
+        ) : null}
 
-          <label className="grid gap-2 text-sm font-semibold text-slate-700">
-            Senha
-            <input
-              autoComplete="current-password"
-              className="min-h-12 rounded-lg border border-slate-200 px-3 text-base font-normal outline-none focus:border-slate-400"
-              name="password"
-              required
-              type="password"
-            />
-          </label>
+        {hasError ? (
+          <p className="rounded-lg bg-red-50 px-3 py-2 text-sm font-medium text-red-800">
+            Email ou senha invalidos.
+          </p>
+        ) : null}
 
-          <button
-            className="min-h-12 rounded-lg px-4 text-base font-bold text-white"
-            style={{ backgroundColor: appConfig.themeColor }}
-            type="submit"
-          >
-            Entrar
-          </button>
+        {isRateLimited ? (
+          <p className="rounded-lg bg-amber-50 px-3 py-2 text-sm font-medium text-amber-900">
+            Muitas tentativas. Aguarde alguns minutos e tente novamente.
+          </p>
+        ) : null}
 
-          {hasError ? (
-            <p className="rounded-lg bg-red-50 px-3 py-2 text-sm font-medium text-red-800">
-              Email ou senha invalidos.
-            </p>
-          ) : null}
-
-          {isRateLimited ? (
-            <p className="rounded-lg bg-amber-50 px-3 py-2 text-sm font-medium text-amber-900">
-              Muitas tentativas. Aguarde alguns minutos e tente novamente.
-            </p>
-          ) : null}
-
-          {isSecurityUnavailable ? (
-            <p className="rounded-lg bg-amber-50 px-3 py-2 text-sm font-medium text-amber-900">
-              Login temporariamente indisponivel. Tente novamente em instantes.
-            </p>
-          ) : null}
-        </form>
-      </section>
-    </main>
+        {isSecurityUnavailable ? (
+          <p className="rounded-lg bg-amber-50 px-3 py-2 text-sm font-medium text-amber-900">
+            Login temporariamente indisponivel. Tente novamente em instantes.
+          </p>
+        ) : null}
+      </form>
+      <a className="subtle-link" href="/admin/recover">Esqueci minha senha</a>
+    </>
   );
 }

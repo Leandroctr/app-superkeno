@@ -1,335 +1,218 @@
 import { NextResponse } from "next/server";
-import type { AppSettings } from "@/lib/app-settings";
+import { appConfig } from "@/lib/app-config";
 import { getAppSettings } from "@/lib/app-settings.server";
 import { createSupabaseAdminClient } from "@/lib/supabase/server";
 import { requireTenantAccess } from "@/lib/admin-identity.server";
 import { sanitizePushAuditMetadata } from "@/lib/admin-audit";
-import {
-  AdminAuditUnavailableError,
-  beginAdminAudit,
-  completeAdminAudit,
-} from "@/lib/admin-audit.server";
-import { logServerInfo, logServerWarn, logServerError } from "@/lib/logger/server";
-import { formatOneSignalError, resolvePushTargetUrl } from "@/lib/push-security";
+import { AdminAuditUnavailableError, beginAdminAudit, completeAdminAudit } from "@/lib/admin-audit.server";
+import { logServerInfo, logServerWarn } from "@/lib/logger/server";
+import { resolvePushTargetUrl } from "@/lib/push-security";
+import { normalizeOneSignalId } from "@/lib/request-security";
+import { pushScope, selectRecipients } from "@/lib/push-recipients.server";
+import { sendPushMessage } from "@/lib/push-provider.server";
 
-type SendPayload = {
-  title?: string;
-  message?: string;
-  targetUrl?: string;
-  targetType?: string;
-};
+import { collectiveEnabled } from "@/lib/push-dispatch-policy.server";
+import { checkDispatch, reserveDispatch, releaseDispatch } from "@/lib/push-dispatch.server";
 
-function normalizePayload(payload: SendPayload, settings: AppSettings) {
-  return {
-    title: payload.title?.trim().slice(0, 120) || "",
-    message: payload.message?.trim().slice(0, 500) || "",
-    targetUrl: resolvePushTargetUrl(
-      payload.targetUrl || undefined,
-      [settings.platformUrl, settings.publicUrl, "/"],
-      settings.publicUrl,
-    ),
-    targetType: payload.targetType === "test" ? "test" : "all",
-  };
+export const maxDuration = 60;
+
+function authorizedOrigin(request: Request) {
+  // Only the configured deployment origin. Never infer authority from forwarded headers.
+  if (process.env.VERCEL_ENV !== "production") return false;
+  try {
+    const url = new URL(appConfig.publicUrl);
+    return url.protocol === "https:" && !url.username && !url.password &&
+      request.headers.get("origin") === url.origin;
+  } catch {
+    return false;
+  }
 }
 
-function maskAppId(appId: string): string {
-  return appId.slice(0, 8) + "...";
-}
+const fields = new Set(["title", "message", "targetType", "targetUrl", "operationId", "prepare", "confirmation"]);
+const invalid = () => NextResponse.json({ ok: false, error: "Dados ou destino inválidos." }, { status: 400 });
 
 export async function POST(request: Request) {
+  // Reserve 30s for OneSignal and 15s for persistence and final audit.
+  const dispatchDeadline = performance.now() + 15_000;
   const currentAdmin = await requireTenantAccess();
-  if (!currentAdmin) {
-    return NextResponse.json(
-      { ok: false, error: "Nao autenticado." },
-      { status: 401 },
-    );
+  if (!currentAdmin) return NextResponse.json({ ok: false, error: "Não autenticado." }, { status: 401 });
+
+  const payload = await request.json().catch(() => null);
+  if (!payload || typeof payload !== "object" || Array.isArray(payload) ||
+      Object.keys(payload).some(field => !fields.has(field))) return invalid();
+  const { targetType } = payload;
+  const operationId = normalizeOneSignalId(payload.operationId);
+  if ((targetType !== "test" && targetType !== "all") || !operationId ||
+      typeof payload.title !== "string" || typeof payload.message !== "string" ||
+      (payload.targetUrl !== undefined && typeof payload.targetUrl !== "string")) return invalid();
+  const prepare = payload.prepare === true;
+  if (("prepare" in payload && (!prepare || "confirmation" in payload)) ||
+      (targetType === "test" && ("prepare" in payload || "confirmation" in payload))) return invalid();
+  const title = payload.title.trim().slice(0, 120);
+  const message = payload.message.trim().slice(0, 500);
+  if (!title || !message) return invalid();
+
+  if (!authorizedOrigin(request)) {
+    logServerWarn("push_send_error", { targetType, reason: "origin_denied" });
+    return NextResponse.json({ ok: false, error: "Origem não autorizada." }, { status: 403 });
+  }
+  if (targetType === "all" && !collectiveEnabled()) {
+    logServerWarn("push_send_error", { targetType, reason: "collective_blocked" });
+    return NextResponse.json({ ok: false,
+      error: "Envio coletivo bloqueado. A liberação exige homologação e reconciliação das pendências.",
+    }, { status: 409 });
   }
 
-  const supabase = createSupabaseAdminClient();
-  const oneSignalRestApiKey = process.env.ONESIGNAL_REST_API_KEY;
   const settings = await getAppSettings();
-
-  if (!supabase || !settings.oneSignalAppId || !oneSignalRestApiKey) {
-    return NextResponse.json(
-      { ok: false, error: "Supabase ou OneSignal nao configurado." },
-      { status: 503 },
-    );
+  const db = createSupabaseAdminClient();
+  if (!db) return NextResponse.json({ ok: false, error: "Configuração de envio indisponível." }, { status: 503 });
+  const { scope, diagnostics } = await pushScope(db, settings);
+  const context = { targetType, ...diagnostics };
+  if (!scope) {
+    logServerWarn("push_send_error", { ...context, reason: "configuration_unavailable" });
+    return NextResponse.json({ ok: false, error: "Configuração de envio indisponível." }, { status: 503 });
   }
-
-  const maskedAppId = maskAppId(settings.oneSignalAppId);
-
-  let payload: SendPayload;
-
-  try {
-    payload = await request.json();
-  } catch {
-    return NextResponse.json(
-      { ok: false, error: "Payload invalido." },
-      { status: 400 },
-    );
+  const selection = await selectRecipients(db, scope, targetType);
+  if (selection.reason) {
+    const messages = {
+      test_missing: "Aparelho de teste não configurado.",
+      test_invalid: "Configuração do aparelho de teste inválida.",
+      test_ineligible: "Aparelho de teste não elegível.",
+      no_recipients: "Nenhum destinatário elegível.",
+      selection_incomplete: "Seleção incompleta. Envio bloqueado.",
+      selection_error: "Não foi possível confirmar os destinatários.",
+    };
+    logServerWarn("push_send_error", { ...context, reason: selection.reason });
+    return NextResponse.json({ ok: false, error: messages[selection.reason] },
+      { status: selection.reason === "selection_error" ? 503 : 400 });
   }
-
-  const data = normalizePayload(payload, settings);
-
-  if (!data.title || !data.message) {
-    return NextResponse.json(
-      { ok: false, error: "Titulo e mensagem sao obrigatorios." },
-      { status: 400 },
-    );
+  const targetUrl = resolvePushTargetUrl(payload.targetUrl?.trim(),
+    [settings.platformUrl, settings.publicUrl, "/"], settings.publicUrl);
+  const recipientCount = selection.ids.length;
+  const content = { operationId, title, message, targetUrl };
+  let expectedVersion: string | undefined;
+  if (targetType === "all") {
+    const check = await checkDispatch(db, scope, currentAdmin.authUserId, content, selection.ids, payload.confirmation, prepare);
+    if (check.state === "prepared") {
+      return NextResponse.json({ ok: true, confirmation: check.confirmation, targetCount: recipientCount, targetUrl },
+        { headers: { "Cache-Control": "no-store" } });
+    }
+    if (check.state !== "verified") {
+      const errors = {
+        busy: "Campanha em processamento ou pendente de reconciliação. Confira o histórico.",
+        stale: "Confirmação desatualizada. Confira o histórico e revise a campanha.",
+        unavailable: "Não foi possível verificar a proteção coletiva. Envio bloqueado.",
+      };
+      return NextResponse.json({ ok: false, error: errors[check.state] }, { status: check.state === "unavailable" ? 503 : 409 });
+    }
+    expectedVersion = check.version;
   }
-
-  const limit = data.targetType === "test" ? 1 : 10000;
-  const { data: subscriptions, error: subscriptionsError } = await supabase
-    .from("push_subscriptions")
-    .select("onesignal_id")
-    .eq("permission_status", "granted")
-    .eq("tenant_domain", settings.tenantDomain)
-    .order("created_at", { ascending: false })
-    .limit(limit);
-
-  if (subscriptionsError) {
-    logServerError("push_send_error", subscriptionsError, {
-      step: "fetch_subscriptions",
-      targetType: data.targetType,
-      maskedAppId,
-    });
-    return NextResponse.json(
-      { ok: false, error: "Nao foi possivel buscar inscritos." },
-      { status: 500 },
-    );
-  }
-
-  const subscriptionIds =
-    subscriptions?.map((item) => item.onesignal_id).filter(Boolean) || [];
-  const targetCount = subscriptionIds.length;
-
-  if (targetCount === 0) {
-    return NextResponse.json(
-      { ok: false, error: "Nenhum inscrito disponivel para envio.", targetCount },
-      { status: 400 },
-    );
-  }
-
-  const attemptMetadata = sanitizePushAuditMetadata({
-    targetType: data.targetType,
-    recipientCount: targetCount,
-    campaignPersisted: false,
-  });
+  const auditFields = { targetType, recipientCount };
+  const attemptMetadata = sanitizePushAuditMetadata({ ...auditFields, campaignPersisted: false });
   let auditContext;
-
   try {
     auditContext = await beginAdminAudit({
-      actor: currentAdmin,
-      action: "push.sent",
-      entityType: "push_campaign",
-      targetTenantDomain: settings.tenantDomain,
-      metadataJson: attemptMetadata,
+      actor: currentAdmin, action: "push.sent", entityType: "push_campaign",
+      targetTenantDomain: scope.tenantDomain, metadataJson: attemptMetadata,
     });
   } catch (error) {
     if (error instanceof AdminAuditUnavailableError) {
-      return NextResponse.json(
-        { ok: false, error: "Auditoria administrativa indisponivel." },
-        { status: 503 },
-      );
+      return NextResponse.json({ ok: false, error: "Auditoria administrativa indisponivel." }, { status: 503 });
     }
     throw error;
   }
 
-  const { data: campaign, error: createCampaignError } = await supabase
-    .from("push_campaigns")
-    .insert({
-      title: data.title,
-      message: data.message,
-      target_url: data.targetUrl,
-      target_type: data.targetType,
-      status: "created",
-      recipient_count: targetCount,
-      tenant_domain: settings.tenantDomain,
-      onesignal_app_id: settings.oneSignalAppId || null,
-    })
-    .select("id")
-    .single();
-
-  if (createCampaignError || !campaign) {
-    await completeAdminAudit(auditContext, {
-      action: "push.failed",
-      outcome: "failure",
-      metadataJson: attemptMetadata,
-    });
-    logServerError("push_send_error", createCampaignError, {
-      step: "create_campaign",
-      targetType: data.targetType,
-      recipientCount: targetCount,
-      maskedAppId,
-    });
-    return NextResponse.json(
-      { ok: false, error: "Nao foi possivel registrar campanha." },
-      { status: 500 },
-    );
-  }
-
-  logServerInfo("push_send_started", {
-    targetType: data.targetType,
-    recipientCount: targetCount,
-    maskedAppId,
-    campaignId: campaign.id,
-  });
-
-  let oneSignalResponse: Response;
+  // Atomic reservation across instances. Never dispatch on a conflict or an uncertain insert.
+  let reserved = false;
+  let duplicate = false;
   try {
-    oneSignalResponse = await fetch("https://api.onesignal.com/notifications", {
-      method: "POST",
-      headers: {
-        Authorization: "Key " + oneSignalRestApiKey,
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify({
-        app_id: settings.oneSignalAppId,
-        target_channel: "push",
-        include_subscription_ids: subscriptionIds,
-        headings: { en: data.title, pt: data.title },
-        contents: { en: data.message, pt: data.message },
-        url: data.targetUrl,
-      }),
-    });
-  } catch (error) {
-    const { error: campaignError } = await supabase
-      .from("push_campaigns")
-      .update({
-        status: "failed",
-        error_message: "Falha de transporte ao contatar o provedor.",
-      })
-      .eq("id", campaign.id);
-    const outcome = campaignError ? "partial" : "failure";
-
-    await completeAdminAudit(auditContext, {
-      action: campaignError ? "push.partial" : "push.failed",
-      outcome,
-      entityId: campaign.id,
-      metadataJson: sanitizePushAuditMetadata({
-        targetType: data.targetType,
-        recipientCount: targetCount,
-        notificationAccepted: false,
-        campaignPersisted: !campaignError,
-      }),
-    });
-    logServerError("push_send_error", error, {
-      step: "onesignal_transport",
-      targetType: data.targetType,
-      recipientCount: targetCount,
-      maskedAppId,
-      campaignId: campaign.id,
-    });
-    return NextResponse.json(
-      {
-        ok: false,
-        error: "Nao foi possivel contatar o OneSignal.",
-        targetCount,
-        campaignId: campaign.id,
-      },
-      { status: 502 },
-    );
+    if (targetType === "all") {
+      if (expectedVersion !== undefined) {
+        const outcome = await reserveDispatch(db, scope, content, recipientCount, expectedVersion);
+        reserved = outcome === "reserved";
+        duplicate = outcome === "conflict";
+      }
+    } else {
+      const { data, error } = await db.from("push_campaigns").insert({
+        id: operationId, title, message, target_url: targetUrl, target_type: targetType,
+        status: "created", recipient_count: recipientCount,
+        tenant_domain: scope.tenantDomain, onesignal_app_id: scope.appId,
+      }).select("id").single();
+      reserved = !error && data?.id === operationId;
+      duplicate = error?.code === "23505";
+    }
+  } catch {
+    reserved = false;
+  }
+  if (!reserved) {
+    await completeAdminAudit(auditContext, targetType === "all" && !duplicate
+      ? { action: "push.partial", outcome: "partial", metadataJson: attemptMetadata }
+      : { action: "push.failed", outcome: "failure", metadataJson: attemptMetadata });
+    logServerWarn("push_send_error", { ...context, reason: duplicate ? "duplicate_confirmation" : "reservation_failed" });
+    return NextResponse.json({ ok: false, error: duplicate
+      ? "Confirmação já utilizada, desatualizada ou campanha pendente. Confira o histórico."
+      : "Reserva não confirmada. Confira o histórico antes de prosseguir. Nenhuma nova chamada ao provedor." }, { status: duplicate ? 409 : 503 });
   }
 
-  let oneSignalResult: Record<string, unknown> = {};
-  try {
-    oneSignalResult = await oneSignalResponse.json();
-  } catch (parseErr) {
-    logServerWarn("push_send_parse_error", {
-      targetType: data.targetType,
-      httpStatus: oneSignalResponse.status,
-      maskedAppId,
-      campaignId: campaign.id,
-    });
-    logServerError("push_send_parse_error_detail", parseErr);
-  }
-
-  const notificationId =
-    typeof oneSignalResult.id === "string" ? oneSignalResult.id : null;
-
-  logServerInfo("push_send_onesignal_response", {
-    targetType: data.targetType,
-    recipientCount: targetCount,
-    httpStatus: oneSignalResponse.status,
-    ok: oneSignalResponse.ok,
-    hasNotificationId: Boolean(notificationId),
-    maskedAppId,
-    campaignId: campaign.id,
+  logServerInfo("push_send_started", { ...context, recipientCount });
+  const result = await sendPushMessage({
+    key: scope.key, appId: scope.appId, ids: selection.ids, operationId, title, message, targetUrl, dispatchDeadline,
   });
+  const { state, notificationId } = result;
+  const accepted = state === "accepted" || state === "partial";
+  const log = state === "accepted" ? logServerInfo : logServerWarn;
+  const expired = result.diagnostics.reason === "dispatch_deadline";
+  log(expired ? "push_send_error" : "push_send_onesignal_response", { ...context, recipientCount, ...result.diagnostics });
 
-  const { error: campaignError } = await supabase
-    .from("push_campaigns")
-    .update({
-    status: oneSignalResponse.ok ? "sent" : "failed",
-    onesignal_notification_id: notificationId,
-    error_message: oneSignalResponse.ok
-      ? null
-      : formatOneSignalError(oneSignalResponse.status, oneSignalResult),
-    sent_at: oneSignalResponse.ok ? new Date().toISOString() : null,
-    })
-    .eq("id", campaign.id);
-
-  if (!oneSignalResponse.ok) {
-    await completeAdminAudit(auditContext, {
-      action: campaignError ? "push.partial" : "push.failed",
-      outcome: campaignError ? "partial" : "failure",
-      entityId: campaign.id,
-      metadataJson: sanitizePushAuditMetadata({
-        targetType: data.targetType,
-        recipientCount: targetCount,
-        httpStatus: oneSignalResponse.status,
-        notificationAccepted: false,
-        campaignPersisted: !campaignError,
+  let campaignPersisted = false;
+  try {
+    const { data, error } = await db.from("push_campaigns").update({
+      status: accepted ? "sent" : state === "unknown" ? "created" : "failed",
+      onesignal_notification_id: notificationId,
+      error_message: state === "accepted" ? null : JSON.stringify({
+        provider: "onesignal", status: result.diagnostics.httpStatus,
+        reason: result.diagnostics.reason, category: result.diagnostics.providerErrorCategory,
       }),
-    });
-    return NextResponse.json(
-      {
-        ok: false,
-        error: "OneSignal recusou o envio.",
-        targetCount,
-        campaignId: campaign.id,
-      },
-      { status: 502 },
-    );
+      sent_at: accepted ? new Date().toISOString() : null,
+    }).eq("id", operationId).eq("tenant_domain", scope.tenantDomain)
+      .eq("onesignal_app_id", scope.appId).eq("target_type", targetType).eq("status", "created").select("id").single();
+    campaignPersisted = !error && data?.id === operationId;
+  } catch {
+    campaignPersisted = false;
   }
+  if (!campaignPersisted) logServerWarn("push_send_error", { ...context, reason: "persistence_failed" });
 
-  if (campaignError) {
-    await completeAdminAudit(auditContext, {
-      action: "push.partial",
-      outcome: "partial",
-      entityId: campaign.id,
-      metadataJson: sanitizePushAuditMetadata({
-        targetType: data.targetType,
-        recipientCount: targetCount,
-        httpStatus: oneSignalResponse.status,
-        notificationAccepted: true,
-        campaignPersisted: false,
-      }),
-    });
-    return NextResponse.json(
-      { ok: false, error: "Push enviado, mas campanha nao foi registrada." },
-      { status: 500 },
-    );
-  }
-
-  await completeAdminAudit(auditContext, {
-    action: "push.sent",
-    outcome: "success",
-    entityId: campaign.id,
+  const partial = !campaignPersisted || state === "partial" || state === "unknown";
+  const audited = await completeAdminAudit(auditContext, {
+    ...(partial ? { action: "push.partial" as const, outcome: "partial" as const }
+      : state === "accepted" ? { action: "push.sent" as const, outcome: "success" as const }
+        : { action: "push.failed" as const, outcome: "failure" as const }),
+    entityId: operationId,
     metadataJson: sanitizePushAuditMetadata({
-      targetType: data.targetType,
-      recipientCount: targetCount,
-      httpStatus: oneSignalResponse.status,
-      notificationAccepted: true,
-      campaignPersisted: true,
+      ...auditFields, httpStatus: result.diagnostics.httpStatus, campaignPersisted,
+      notificationAccepted: state === "unknown" ? undefined : accepted,
     }),
   });
-
-  return NextResponse.json({
-    ok: true,
-    notificationId,
-    targetCount,
-    recipients: targetCount,
-    campaignId: campaign.id,
-  });
+  if (targetType === "all" && state !== "unknown" && campaignPersisted && audited) {
+    if (!await releaseDispatch(db, scope, operationId)) {
+      logServerWarn("push_send_error", { ...context, reason: "release_unconfirmed" });
+      return NextResponse.json({ ok: false, outcome: state, targetCount: recipientCount,
+        error: (accepted ? "Mensagem aceita." : "Mensagem não enviada.") +
+          " Liberação não confirmada. Confira o histórico e reconcilie antes de outro envio." }, { status: 502 });
+    }
+  }
+  if (expired) {
+    return NextResponse.json({ ok: false, error: "Tempo de preparação excedido. Nenhuma chamada ao OneSignal." }, { status: 503 });
+  }
+  if (state === "unknown" || !campaignPersisted || !audited) {
+    const outcome = accepted ? "Mensagem aceita pelo OneSignal." :
+      state === "unknown" ? "Resultado indeterminado." : "Mensagem recusada.";
+    return NextResponse.json({ ok: false, targetCount: recipientCount, outcome: state,
+      error: outcome + " Confira o OneSignal e o histórico antes de qualquer novo envio." }, { status: 502 });
+  }
+  if (!accepted) {
+    return NextResponse.json({ ok: false, targetCount: recipientCount, error: result.diagnostics.reason === "no_recipients"
+      ? "Nenhum destinatário elegível no OneSignal. Mensagem não enviada." : "OneSignal recusou o envio." }, { status: 502 });
+  }
+  return NextResponse.json({ ok: true, outcome: state, targetCount: recipientCount, campaignId: operationId });
 }

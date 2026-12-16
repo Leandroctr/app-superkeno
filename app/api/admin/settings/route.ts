@@ -53,7 +53,7 @@ export async function POST(request: Request) {
   // Bloqueio de seguranca: "localhost" nao e um tenant real. Sem isso,
   // qualquer teste local de salvamento grava uma linha em app_settings no
   // mesmo Supabase compartilhado de producao (ja aconteceu uma vez, ver
-  // docs/ADMIN_AUTH_PLAN.md do app-big). Testes locais de leitura
+  // as regras de autorização por tenant). Testes locais de leitura
   // continuam funcionando normalmente (GET /api/settings nao e afetado).
   if (hostname === "localhost" || hostname === "127.0.0.1") {
     return NextResponse.json(

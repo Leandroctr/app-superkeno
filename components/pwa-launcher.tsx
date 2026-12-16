@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { getRootAdminAuthCallbackTarget } from "@/lib/admin-invite";
 import { NativeSplash } from "@/components/native-splash";
 import { NotificationVipBanner } from "@/components/notification-vip-banner";
 import { activateVip, dismissVipOffer, getVipAvailability, subscribeVipAvailability } from "@/components/onesignal-initializer";
@@ -66,6 +67,14 @@ export function PwaLauncher({ firstFrame, tenantDomain }: { firstFrame: VisualId
   });
 
   useEffect(() => {
+    const { search, hash } = window.location;
+    const authCallbackTarget = getRootAdminAuthCallbackTarget(search, hash);
+    if (authCallbackTarget && !hasRedirected.current) {
+      hasRedirected.current = true;
+      window.location.replace(authCallbackTarget + search + hash);
+      return;
+    }
+    if (hasRedirected.current) return;
     if (!online || !navigator.onLine || getConnection().epoch !== epoch) return;
     const controller = new AbortController();
     let cancelled = false;

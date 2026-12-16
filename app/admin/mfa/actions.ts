@@ -3,7 +3,7 @@
 import { redirect } from "next/navigation";
 import {
   getAdminPendingMfaForTenant,
-  isAdminMfaAssuranceSatisfied,
+  hasRequiredAdminMfa,
 } from "@/lib/admin-identity.server";
 import { createSupabaseSessionClient } from "@/lib/supabase/admin-session";
 
@@ -29,14 +29,14 @@ async function requirePendingMfaAdmin() {
     redirect("/admin/login?error=1");
   }
 
-  return sessionClient;
+  return { admin, sessionClient };
 }
 
 export async function beginMfaEnrollment(
   _previousState: MfaActionState,
 ): Promise<MfaActionState> {
   void _previousState;
-  const sessionClient = await requirePendingMfaAdmin();
+  const { sessionClient } = await requirePendingMfaAdmin();
   const { data: factors, error: factorsError } =
     await sessionClient.auth.mfa.listFactors();
 
@@ -90,7 +90,7 @@ export async function verifyMfaCode(
   formData: FormData,
 ): Promise<MfaActionState> {
   void _previousState;
-  const sessionClient = await requirePendingMfaAdmin();
+  const { admin, sessionClient } = await requirePendingMfaAdmin();
   const factorId = String(formData.get("factorId") || "").trim();
   const code = String(formData.get("code") || "").trim();
 
@@ -115,20 +115,17 @@ export async function verifyMfaCode(
     return { status: "error", message: genericError };
   }
 
-  const { error: verifyError } = await sessionClient.auth.mfa.verify({
+  const { data: verified, error: verifyError } = await sessionClient.auth.mfa.verify({
     factorId,
     challengeId: challenge.id,
     code,
   });
 
-  if (verifyError) {
-    return { status: "error", message: genericError };
-  }
-
-  const { data: assurance, error: assuranceError } =
-    await sessionClient.auth.mfa.getAuthenticatorAssuranceLevel();
-
-  if (assuranceError || !isAdminMfaAssuranceSatisfied(assurance)) {
+  if (
+    verifyError ||
+    !verified?.access_token ||
+    !(await hasRequiredAdminMfa(admin.authUserId, verified.access_token))
+  ) {
     return { status: "error", message: genericError };
   }
 

@@ -1,5 +1,5 @@
 {
-  "name": "app-big-pwa",
+  "name": "pwa-white-label-base",
   "version": "0.1.0",
   "private": true,
   "scripts": {
@@ -12,8 +12,8 @@
     "test:auth": "node --test tests/admin-auth.test.mjs",
     "test:auth:real": "node --test tests/admin-auth.integration.mjs",
     "test:upload": "node --experimental-strip-types --test tests/upload-security.test.mjs",
-    "test:push-hardening": "node --experimental-strip-types --test tests/push-hardening.test.mjs",
-    "test:pwa": "node --experimental-strip-types --test tests/service-worker.test.mjs tests/pwa-install.test.mjs",
+    "test:push-hardening": "node --experimental-strip-types --test tests/push-hardening.test.mjs tests/push-send.test.mjs tests/admin-onesignal.test.mjs",
+    "test:pwa": "node --test tests/pwa-install.test.mjs tests/service-worker.test.mjs",
     "test:schema-baseline": "node --test tests/schema-baseline.test.mjs",
     "test:admin-audit": "node --experimental-strip-types --test tests/admin-audit.test.mjs",
     "test:push-subscriptions": "node --experimental-strip-types --test tests/push-subscriptions.test.mjs",
@@ -28,7 +28,7 @@
     "react": "19.2.7",
     "react-dom": "19.2.7",
     "react-onesignal": "^3.5.6",
-    "sharp": "0.35.5"
+    "sharp": "^0.35.2"
   },
   "devDependencies": {
     "@eslint/eslintrc": "3.3.7",
